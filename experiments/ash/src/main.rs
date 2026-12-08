@@ -157,6 +157,10 @@ impl ApplicationHandler for Frontend {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // A redraw queued before a failed Vulkan init can arrive after exit().
+                if self.window.is_none() || self.renderer.is_none() {
+                    return;
+                }
                 let now = Instant::now();
                 let elapsed = self
                     .last
