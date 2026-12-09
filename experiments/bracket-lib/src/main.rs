@@ -32,6 +32,7 @@ struct Pong {
     accumulator: f32,
     discard_frame_time: bool,
     demo: Option<pong_scenario::Demo>,
+    capture_after_tile_upload: Option<std::path::PathBuf>,
     pending_capture: Option<std::path::PathBuf>,
 }
 impl Pong {
@@ -49,6 +50,7 @@ impl Pong {
             accumulator: 0.,
             discard_frame_time: false,
             demo: None,
+            capture_after_tile_upload: None,
             pending_capture: None,
         }
     }
@@ -243,6 +245,13 @@ impl GameState for Pong {
                 "incomplete PNG"
             );
         }
+        // BTerm uploads the previous tick’s tiles before calling tick.
+        // Request the scripted frame only after that checkpoint is uploaded.
+        if let Some(path) = self.capture_after_tile_upload.take() {
+            ctx.screenshot(path.to_string_lossy());
+            self.pending_capture = Some(path);
+            return;
+        }
         if self.demo.as_ref().is_some_and(|d| d.finished()) {
             ctx.quitting = true;
             return;
@@ -328,8 +337,7 @@ impl GameState for Pong {
             }
         }
         if let Some(path) = self.demo.as_mut().and_then(|d| d.capture_path()) {
-            ctx.screenshot(path.to_string_lossy());
-            self.pending_capture = Some(path);
+            self.capture_after_tile_upload = Some(path);
         }
     }
 }
