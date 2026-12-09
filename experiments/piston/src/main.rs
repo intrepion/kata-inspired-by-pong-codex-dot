@@ -543,6 +543,17 @@ struct LiveInput {
 }
 
 impl LiveInput {
+    #[cfg(target_os="macos")]
+    fn native_focus_event(&mut self, game: &mut Game, focused: &mut bool,
+             event: &Event, native_focus: bool, clock: &mut UpdateClock, now: Instant) {
+        // Preserve queued focus-loss resets. At the next event, reconcile stale
+        // cached focus against this window's current AppKit focus.
+        if event.focus_args().is_none() && *focused != native_focus {
+            self.event(game,focused,&Event::Input(Input::Focus(native_focus),None),clock,now);
+        }
+        self.event(game,focused,event,clock,now);
+    }
+
     fn event(&mut self, game: &mut Game, focused: &mut bool, event: &Event,
              clock: &mut UpdateClock, now: Instant) {
         if let Some(Button::Keyboard(key)) = event.press_args() {
@@ -696,6 +707,10 @@ fn main() {
     let mut focused = true;
     while let Some(e) = window.next() {
         if demo.is_none() && !benchmarking {
+            #[cfg(target_os="macos")]
+            input.native_focus_event(&mut game, &mut focused, &e,
+                window.window.get_window_ref().has_focus(), &mut clock, Instant::now());
+            #[cfg(not(target_os="macos"))]
             input.event(&mut game, &mut focused, &e, &mut clock, Instant::now());
         }
         if e.update_args().is_some() {
@@ -982,4 +997,35 @@ mod benchmark_tests {
     fn rejects_capture_mixing() {
         benchmark_args(&["--benchmark".into(), "--scripted-test".into()]);
     }
+}
+
+#[cfg(all(test,target_os="macos"))]
+#[test]
+fn current_native_focus_can_repair_missing_gain_without_accepting_background_input() {
+    let t=Instant::now();
+    let mut game=Game::new(pong_scenario::SEED);
+    let mut input=LiveInput::default();
+    let mut clock=UpdateClock::new(t);
+    let mut focused=true;
+    let key=|k,state|Event::Input(Input::Button(ButtonArgs{state,button:Button::Keyboard(k),scancode:None}),None);
+    let enter=key(Key::Return,ButtonState::Press);
+    input.native_focus_event(&mut game,&mut focused,&enter,false,&mut clock,t);
+    assert_ne!(game.state,State::Playing);
+    input.native_focus_event(&mut game,&mut focused,&enter,true,&mut clock,t);
+    assert_eq!(game.state,State::Playing);
+    let w=key(Key::W,ButtonState::Press);
+    input.native_focus_event(&mut game,&mut focused,&w,true,&mut clock,t);
+    assert_eq!(input.step_axis(),-1.);
+    let lost=Event::Input(Input::Focus(false),None);
+    input.native_focus_event(&mut game,&mut focused,&lost,true,&mut clock,t);
+    assert_eq!(game.state,State::Paused);
+    assert_eq!(input.step_axis(),0.);
+    input.native_focus_event(&mut game,&mut focused,&w,true,&mut clock,t);
+    assert_eq!(game.state,State::Paused);
+    assert_eq!(input.step_axis(),0.);
+    let space=key(Key::Space,ButtonState::Press);
+    input.native_focus_event(&mut game,&mut focused,&space,false,&mut clock,t);
+    assert_eq!(game.state,State::Paused);
+    input.native_focus_event(&mut game,&mut focused,&space,true,&mut clock,t);
+    assert_eq!(game.state,State::Playing);
 }
