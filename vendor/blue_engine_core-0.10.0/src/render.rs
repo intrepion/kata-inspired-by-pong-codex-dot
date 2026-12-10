@@ -43,6 +43,10 @@ pub struct Renderer {
     /// The texture data that holds data for the headless mode
     #[cfg(feature = "headless")]
     pub headless_texture_data: Vec<u8>,
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    pub(crate) window_captures: bool,
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    window_capture: Option<(std::path::PathBuf, u8)>,
 }
 unsafe impl Sync for Renderer {}
 unsafe impl Send for Renderer {}
@@ -187,6 +191,10 @@ impl Renderer {
                     camera: None,
                     clear_color: wgpu::Color::BLACK,
                     scissor_rect: None,
+                    #[cfg(all(feature = "window", not(feature = "headless")))]
+                    window_captures: false,
+                    #[cfg(all(feature = "window", not(feature = "headless")))]
+                    window_capture: None,
 
                     #[cfg(feature = "headless")]
                     headless_texture_data: Vec::<u8>::with_capacity((size.0 * size.1) as usize * 4),
@@ -502,6 +510,109 @@ impl Renderer {
 
             frame.present();
         }
+    }
+
+    /// Enable drawable readback only for an explicit scripted capture run.
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    pub fn enable_window_captures(&mut self) {
+        self.window_captures = true;
+    }
+
+    /// Hold the current simulation state until its rendered drawable has been copied.
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    pub fn request_window_capture(&mut self, path: std::path::PathBuf) {
+        assert!(self.window_captures && self.window_capture.is_none());
+        // The current draw is already encoded. The next draw is encoded before
+        // changed-object upload; the second subsequent draw sees the held state.
+        self.window_capture = Some((path, 2));
+    }
+
+    /// Whether a requested drawable still needs to be saved.
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    pub fn window_capture_pending(&self) -> bool {
+        self.window_capture.is_some()
+    }
+
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    pub(crate) fn render_windowed(
+        &mut self,
+        mut encoder: wgpu::CommandEncoder,
+        frame: Option<wgpu::SurfaceTexture>,
+        headless: Option<(wgpu::Buffer, wgpu::Texture)>,
+    ) -> Result<(), crate::error::Error> {
+        let capture = match self.window_capture.as_mut() {
+            Some((_, remaining)) if *remaining != 0 => {
+                *remaining -= 1;
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if !capture {
+            self.render(encoder, frame, headless);
+            return Ok(());
+        }
+
+        let err = |s: &str| crate::error::Error::Custom(s.into());
+        let frame = frame.ok_or_else(|| err("window capture has no drawable"))?;
+        let path = &self.window_capture.as_ref().expect("capture selected").0;
+        let width = frame.texture.width();
+        let height = frame.texture.height();
+        let bgra = match frame.texture.format() {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            _ => return Err(err("unsupported window capture format")),
+        };
+        let row = width.checked_mul(4).ok_or_else(|| err("capture row overflow"))?;
+        let stride = row.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or_else(|| err("aligned capture row overflow"))?;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scripted window capture"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &frame.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        let submission = self.queue.submit(Some(encoder.finish()));
+        frame.present();
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.map_async(wgpu::MapMode::Read, .., move |result| { let _ = tx.send(result); });
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(5)),
+        }).map_err(|e| err(&e.to_string()))?;
+        rx.recv_timeout(std::time::Duration::from_secs(1))
+            .map_err(|e| err(&e.to_string()))?.map_err(|e| err(&e.to_string()))?;
+        let bytes = staging.slice(..).get_mapped_range();
+        let mut rgb = Vec::with_capacity((u64::from(width) * u64::from(height) * 3) as usize);
+        for line in bytes.chunks_exact(stride as usize).take(height as usize) {
+            for px in line[..row as usize].chunks_exact(4) {
+                if bgra { rgb.extend_from_slice(&[px[2], px[1], px[0]]); }
+                else { rgb.extend_from_slice(&px[..3]); }
+            }
+        }
+        drop(bytes);
+        staging.unmap();
+        image::save_buffer_with_format(path, &rgb, width, height, image::ColorType::Rgb8, image::ImageFormat::Png)
+            .map_err(|e| err(&e.to_string()))?;
+        self.window_capture = None;
+        Ok(())
     }
 
     /// Sets the background color

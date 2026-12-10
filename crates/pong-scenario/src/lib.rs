@@ -96,6 +96,10 @@ impl Demo {
     pub fn tick(&self) -> u32 {
         self.scenario.tick()
     }
+    /// Whether scripted replay requested app-owned frame output.
+    pub fn captures_enabled(&self) -> bool {
+        self.directory.is_some()
+    }
     pub fn finished(&self) -> bool {
         self.scenario.finished()
     }

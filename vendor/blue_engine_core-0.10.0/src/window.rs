@@ -123,6 +123,18 @@ impl ApplicationHandler for Engine {
                         self.camera.update_view_projection(&mut self.renderer);
                         self.renderer.config.format = tex_format;
                         self.renderer.config.view_formats = vec![tex_format];
+                        if self.renderer.window_captures {
+                            if !surface_capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC)
+                                || !matches!(tex_format, wgpu::TextureFormat::Bgra8Unorm
+                                    | wgpu::TextureFormat::Bgra8UnormSrgb
+                                    | wgpu::TextureFormat::Rgba8Unorm
+                                    | wgpu::TextureFormat::Rgba8UnormSrgb)
+                            {
+                                self.fail(event_loop, crate::error::Error::Custom("scripted window capture requires a copyable 8-bit drawable".into()));
+                                return;
+                            }
+                            self.renderer.config.usage |= wgpu::TextureUsages::COPY_SRC;
+                        }
 
                         surface.configure(&self.renderer.device, &self.renderer.config);
                         self.renderer.depth_buffer = Renderer::build_depth_buffer(
@@ -258,7 +270,10 @@ impl ApplicationHandler for Engine {
                         }
                         self.update_loop = update_function;
 
-                        self.renderer.render(encoder, frame, headless_output);
+                        if let Err(error) = self.renderer.render_windowed(encoder, frame, headless_output) {
+                            self.fail(event_loop, error);
+                            return;
+                        }
                     }
                 }
 
