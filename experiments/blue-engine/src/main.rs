@@ -357,10 +357,9 @@ fn main() -> Result<(), blue_engine::error::Error> {
     let mut game = Game::new(pong_scenario::SEED);
     let mut demo = pong_scenario::Demo::from_args();
     #[cfg(feature = "windowed")]
-    assert!(
-        !std::env::args().any(|a| a == "--scripted-captures"),
-        "Blue Engine capture requires --no-default-features --features capture-headless"
-    );
+    if demo.as_ref().is_some_and(|d| d.captures_enabled()) {
+        engine.renderer.enable_window_captures();
+    }
     #[cfg(feature = "capture-headless")]
     assert!(demo.is_some(), "headless export requires --scripted-test");
     #[cfg(feature = "capture-headless")]
@@ -389,6 +388,8 @@ fn main() -> Result<(), blue_engine::error::Error> {
         let now = Instant::now();
         let dt = now.duration_since(previous).as_secs_f32().min(0.1);
         previous = now;
+        #[cfg(feature = "windowed")]
+        if engine.renderer.window_capture_pending() { return; }
         #[cfg(feature = "capture-headless")]
         if let Some((path, remaining)) = &mut pending {
             if *remaining > 0 { *remaining -= 1; return; }
@@ -496,6 +497,10 @@ fn main() -> Result<(), blue_engine::error::Error> {
                 println!("PONG_BENCHMARK {}",frames.report());
                 engine.window.close_engine();
             }
+        }
+        #[cfg(feature = "windowed")]
+        if let Some(path) = demo.as_mut().and_then(|d| d.capture_path()) {
+            engine.renderer.request_window_capture(path);
         }
         #[cfg(feature = "capture-headless")]
         if let Some(path) = demo.as_mut().and_then(|d| d.capture_path()) {
