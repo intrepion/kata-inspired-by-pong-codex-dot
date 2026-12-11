@@ -47,6 +47,8 @@ pub struct Renderer {
     pub(crate) window_captures: bool,
     #[cfg(all(feature = "window", not(feature = "headless")))]
     window_capture: Option<(std::path::PathBuf, u8)>,
+    #[cfg(all(feature = "window", not(feature = "headless")))]
+    capture_source: Option<wgpu::Texture>,
 }
 unsafe impl Sync for Renderer {}
 unsafe impl Send for Renderer {}
@@ -195,6 +197,8 @@ impl Renderer {
                     window_captures: false,
                     #[cfg(all(feature = "window", not(feature = "headless")))]
                     window_capture: None,
+                    #[cfg(all(feature = "window", not(feature = "headless")))]
+                    capture_source: None,
 
                     #[cfg(feature = "headless")]
                     headless_texture_data: Vec::<u8>::with_capacity((size.0 * size.1) as usize * 4),
@@ -322,10 +326,30 @@ impl Renderer {
         // ? However the cost of it can increase a lot
         #[cfg(feature = "headless")]
         let view = render_target.create_view(&wgpu::TextureViewDescriptor::default());
-        #[cfg(not(feature = "headless"))]
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(all(feature = "window", not(feature = "headless")))]
+        let view = if matches!(&self.window_capture, Some((_, 0)))
+            && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            let source = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("scripted window capture source"),
+                size: frame.texture.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: frame.texture.format(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = source.create_view(&wgpu::TextureViewDescriptor::default());
+            self.capture_source = Some(source);
+            view
+        } else {
+            frame.texture.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        #[cfg(all(not(feature = "window"), not(feature = "headless")))]
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         #[cfg(feature = "headless")]
         let headless_output_staging_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -556,6 +580,14 @@ impl Renderer {
         let err = |s: &str| crate::error::Error::Custom(s.into());
         let frame = frame.ok_or_else(|| err("window capture has no drawable"))?;
         let path = &self.window_capture.as_ref().expect("capture selected").0;
+        let owned_source = self.capture_source.take();
+        if let Some(source) = &owned_source {
+            let input = source.create_view(&wgpu::TextureViewDescriptor::default());
+            let output = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let blitter = wgpu::util::TextureBlitter::new(&self.device, frame.texture.format());
+            blitter.copy(&self.device, &mut encoder, &input, &output);
+        }
+        let copy_source = owned_source.as_ref().unwrap_or(&frame.texture);
         let width = frame.texture.width();
         let height = frame.texture.height();
         let bgra = match frame.texture.format() {
@@ -574,7 +606,7 @@ impl Renderer {
         });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &frame.texture,
+                texture: copy_source,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,

@@ -124,16 +124,17 @@ impl ApplicationHandler for Engine {
                         self.renderer.config.format = tex_format;
                         self.renderer.config.view_formats = vec![tex_format];
                         if self.renderer.window_captures {
-                            if !surface_capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC)
-                                || !matches!(tex_format, wgpu::TextureFormat::Bgra8Unorm
+                            if !matches!(tex_format, wgpu::TextureFormat::Bgra8Unorm
                                     | wgpu::TextureFormat::Bgra8UnormSrgb
                                     | wgpu::TextureFormat::Rgba8Unorm
                                     | wgpu::TextureFormat::Rgba8UnormSrgb)
                             {
-                                self.fail(event_loop, crate::error::Error::Custom("scripted window capture requires a copyable 8-bit drawable".into()));
+                                self.fail(event_loop, crate::error::Error::Custom("scripted window capture requires an 8-bit drawable".into()));
                                 return;
                             }
-                            self.renderer.config.usage |= wgpu::TextureUsages::COPY_SRC;
+                            if surface_capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+                                self.renderer.config.usage |= wgpu::TextureUsages::COPY_SRC;
+                            }
                         }
 
                         surface.configure(&self.renderer.device, &self.renderer.config);
