@@ -4,6 +4,9 @@ name="pong-wgpu"
 version="0.1.0"
 edition="2021"
 [workspace]
+
+[features]
+linux-opengl-probe = ["wgpu/gles"]
 [dependencies]
 pong-benchmark = { path = "../../crates/pong-benchmark" }
 pollster="=0.4.0"

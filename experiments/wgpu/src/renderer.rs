@@ -39,6 +39,7 @@ fn json_string(value: &str) -> String {
 impl Renderer {
     pub async fn new(window: Arc<Window>, benchmarking: bool) -> Self {
         let size = window.inner_size();
+        #[cfg(not(target_os = "linux"))]
         let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         #[cfg(target_os = "windows")]
         let descriptor = {
@@ -49,9 +50,15 @@ impl Renderer {
         };
         #[cfg(target_os = "linux")]
         let descriptor = {
-            let mut descriptor = descriptor;
-            descriptor.backends = wgpu::Backends::VULKAN;
-            descriptor
+            if cfg!(feature = "linux-opengl-probe") {
+                let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
+                descriptor.backends = wgpu::Backends::GL;
+                descriptor
+            } else {
+                let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+                descriptor.backends = wgpu::Backends::VULKAN;
+                descriptor
+            }
         };
         let instance = wgpu::Instance::new(descriptor);
         let surface = instance.create_surface(window).unwrap();
@@ -65,7 +72,10 @@ impl Renderer {
         #[cfg(target_os = "linux")]
         {
             let info = adapter.get_info();
-            assert_eq!(info.backend, wgpu::Backend::Vulkan);
+            assert_eq!(
+                info.backend,
+                if cfg!(feature = "linux-opengl-probe") { wgpu::Backend::Gl } else { wgpu::Backend::Vulkan },
+            );
             if std::env::var("PONG_WGPU_REPORT_BACKEND").as_deref() == Ok("1") {
                 eprintln!(
                     "PONG_WGPU_LINUX_ADAPTER backend={:?} device_type={:?} name={} driver={} driver_info={}",
@@ -202,7 +212,8 @@ impl Renderer {
     }
     /// True only when a surface frame was submitted and present requested.
     pub fn render(&mut self, g: &Game, capture: Option<&std::path::Path>) -> Result<bool, String> {
-        if capture.is_some() && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+        let fallback = capture.is_some() && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
+        if fallback && !cfg!(all(target_os = "linux", feature = "linux-opengl-probe")) {
             #[cfg(target_os = "windows")]
             let message = "Surface does not support app-owned COPY_SRC capture";
             #[cfg(not(target_os = "windows"))]
@@ -247,13 +258,23 @@ impl Renderer {
                 return Err("Surface validation failed".into())
             }
         };
-        let view = frame.texture.create_view(&Default::default());
+        let drawable = frame.texture.create_view(&Default::default());
+        let owned = fallback.then(|| self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("private GL capture intermediate"),
+            size: wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }));
+        let owned_view = owned.as_ref().map(|t| t.create_view(&Default::default()));
+        let view = owned_view.as_ref().unwrap_or(&drawable);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -269,6 +290,10 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(view) = owned_view.as_ref() {
+            wgpu::util::TextureBlitter::new(&self.device, self.config.format)
+                .copy(&self.device, &mut encoder, view, &drawable);
         }
         let readback = if capture.is_some() {
             match self.config.format {
@@ -287,7 +312,7 @@ impl Renderer {
             });
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &frame.texture,
+                    texture: owned.as_ref().unwrap_or(&frame.texture),
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
