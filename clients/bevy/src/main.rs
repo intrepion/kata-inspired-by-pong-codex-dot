@@ -24,6 +24,7 @@ struct Benchmark {
 struct Replay {
     demo: Option<Demo>,
     pending: Option<(std::path::PathBuf, std::time::Instant)>,
+    first_probe: Option<FirstProbe>,
 }
 
 #[derive(Resource, Default)]
@@ -95,6 +96,7 @@ fn main() {
             RenderPlugin,
         };
         plugins.set(RenderPlugin {
+            synchronous_pipeline_compilation: demo.as_ref().is_some_and(Demo::captures_enabled),
             render_creation: WgpuSettings {
                 backends: Some(Backends::from_env().unwrap_or(Backends::DX12)),
                 ..default()
@@ -113,6 +115,7 @@ fn main() {
         .insert_resource(Replay {
             demo,
             pending: None,
+            first_probe: None,
         })
         .insert_resource(Match(Game::new(seed)))
         .insert_resource(Clock::default())
@@ -132,6 +135,9 @@ fn main() {
             Update,
             (input_and_simulation, present, capture_demo).chain(),
         )
+        .add_systems(PostUpdate, request_projected_first_probe
+            .after(bevy::camera::CameraUpdateSystems)
+            .after(bevy::transform::TransformSystems::Propagate))
         .run();
 }
 
@@ -393,12 +399,125 @@ fn present(
     }
 }
 
+
+#[derive(Clone, PartialEq)]
+struct CaptureProjection {
+    size: UVec2,
+    court: [UVec2; 4],
+    dashes: [(UVec2, UVec2, u32); 2],
+}
+
+impl CaptureProjection {
+    fn snapshot(camera: &Camera, transform: &GlobalTransform) -> Option<Self> {
+        let size = camera.physical_target_size()?;
+        let viewport = camera.physical_viewport_rect()?;
+        let viewport_size = (viewport.max - viewport.min).as_vec2();
+        let project = |x, y, z| {
+            let n = camera.world_to_ndc(transform, Vec3::new(x, y, z))?;
+            let p = viewport.min.as_vec2()
+                + Vec2::new((n.x + 1.) / 2., (1. - n.y) / 2.) * viewport_size;
+            (p.is_finite() && p.cmpge(Vec2::ZERO).all() && p.cmplt(size.as_vec2()).all())
+                .then_some(p)
+        };
+        let mut court = [UVec2::ZERO; 4];
+        for (dst, (x, y)) in court.iter_mut().zip([(-320., 210.), (-250., 140.), (180., -80.), (290., -200.)]) {
+            *dst = project(x, y, 0.)?.floor().as_uvec2();
+        }
+        let mut dashes = [(UVec2::ZERO, UVec2::ZERO, 0); 2];
+        for (dst, y) in dashes.iter_mut().zip([236., 68.]) {
+            let left = project(-1., y, 1.)?;
+            let right = project(1., y, 1.)?;
+            if right.x - left.x < 2. { return None; }
+            let min_x = (left.x - 0.5).ceil().max(0.) as u32;
+            let max_x = (right.x - 0.5).floor() as u32;
+            let gap = project(0., y - 14., 0.)?;
+            *dst = (UVec2::new(min_x, left.y.floor() as u32), UVec2::new(0, gap.y.floor() as u32), max_x);
+        }
+        Some(Self { size, court, dashes })
+    }
+
+    fn matches(&self, image: &bevy::image::Image) -> bool {
+        image.clone().try_into_dynamic().is_ok_and(|img| {
+            let rgb = img.into_rgb8();
+            let fill = [21, 63, 55];
+            rgb.dimensions() == (self.size.x, self.size.y)
+                && self.court.iter().all(|p| rgb.get_pixel(p.x, p.y).0 == fill)
+                && self.dashes.iter().all(|(start, gap, last_x)| {
+                    (start.x..=*last_x).any(|x| rgb.get_pixel(x, start.y).0 == [91, 133, 108])
+                    && (start.x..=*last_x).any(|x| rgb.get_pixel(x, gap.y).0 == fill)
+                })
+        })
+    }
+}
+
+fn request_projected_first_probe(
+    mut commands: Commands,
+    mut replay: ResMut<Replay>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+) {
+    let Some(probe) = &mut replay.first_probe else { return; };
+    if !probe.needs_request { return; }
+    let Some(projection) = cameras.single().ok().and_then(|(camera, transform)| CaptureProjection::snapshot(camera, transform)) else { return; };
+    if probe.projection.as_ref() != Some(&projection) { probe.previous = None; }
+    probe.projection = Some(projection.clone());
+    probe.request(&mut commands, projection);
+}
+
+ 
+struct FirstProbe {
+    path: std::path::PathBuf,
+    result: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    previous: Option<Vec<u8>>,
+    attempts: u32,
+    projection: Option<CaptureProjection>,
+    needs_request: bool,
+}
+
+impl FirstProbe {
+    fn request(&mut self, commands: &mut Commands, projection: CaptureProjection) {
+        use std::sync::atomic::Ordering;
+        self.needs_request = false;
+        self.attempts += 1;
+        let result = self.result.clone();
+        result.store(0, Ordering::Release);
+        let path = self.path.with_file_name(format!(".first-attempt-{}.png", self.attempts));
+        let mut save = save_to_disk(path);
+        commands.spawn(Screenshot::primary_window()).observe(
+            move |event: On<bevy::render::view::screenshot::ScreenshotCaptured>| {
+                let ready = projection.matches(&event.image);
+                save(event);
+                result.store(if ready { 2 } else { 1 }, Ordering::Release);
+            }
+        );
+    }
+}
+
 // Freeze the replay while asynchronous GPU readback writes this exact checkpoint.
 fn capture_demo(
     mut commands: Commands,
     mut replay: ResMut<Replay>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let replay_deadline = replay.pending.as_ref().map(|(_, t)| *t);
+    if let Some(probe) = &mut replay.first_probe {
+        use std::sync::atomic::Ordering;
+        let result = probe.result.load(Ordering::Acquire);
+        assert!(replay_deadline.expect("first probe deadline").elapsed().as_secs() < 30, "first capture readback timed out");
+        if probe.needs_request || result == 0 { return; }
+        let attempt = probe.path.with_file_name(format!(".first-attempt-{}.png", probe.attempts));
+        let data = std::fs::read(&attempt).expect("first capture readback");
+        assert!(data.ends_with(&[0,0,0,0,73,69,78,68,174,66,96,130]));
+        if result == 2 && probe.previous.as_ref() == Some(&data) {
+            std::fs::write(&probe.path, data).expect("write full duplicate first capture");
+            replay.first_probe = None;
+            replay.pending = None;
+            return;
+        }
+        probe.previous = if result == 2 { Some(data) } else { None };
+        assert!(probe.attempts < 16, "first capture did not stabilize after 16 readbacks");
+        probe.needs_request = true;
+        return;
+    }
     if let Some((path, since)) = &replay.pending {
         let complete = std::fs::read(path)
             .is_ok_and(|b| b.ends_with(&[0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]));
@@ -414,6 +533,21 @@ fn capture_demo(
     }
     if let Some(demo) = &mut replay.demo {
         if let Some(path) = demo.capture_path() {
+            if cfg!(target_os = "windows")
+                && path.file_name().is_some_and(|n| n == "tick-0120.png")
+            {
+                let probe = FirstProbe {
+                    path: path.clone(),
+                    result: Default::default(),
+                    previous: None,
+                    attempts: 0,
+                    projection: None,
+                    needs_request: true,
+                };
+                replay.first_probe = Some(probe);
+                replay.pending = Some((path, std::time::Instant::now()));
+                return;
+            }
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(path.clone()));
@@ -635,6 +769,7 @@ mod quick_tap_audit {
             .insert_resource(Replay {
                 demo: None,
                 pending: None,
+            first_probe: None,
             })
             .insert_resource(Benchmark {
                 enabled: false,
