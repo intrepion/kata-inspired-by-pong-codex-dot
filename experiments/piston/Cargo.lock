@@ -1840,8 +1840,6 @@ dependencies = [
 [[package]]
 name = "piston_window"
 version = "0.148.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55f9d9adc97ce992db4a4e2415fd4e7c6525272dfc2b3e6f7fad850c7d37564a"
 dependencies = [
  "futures",
  "piston",
