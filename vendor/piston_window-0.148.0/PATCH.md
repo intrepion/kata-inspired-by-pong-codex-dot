@@ -6,7 +6,7 @@ Registry package SHA-256: `55f9d9adc97ce992db4a4e2415fd4e7c6525272dfc2b3e6f7fad8
 
 The upstream MIT license is retained in `LICENSE`. Only the normalized
 Fira’s notice in `assets/LICENSE` is retained; the full license text embedded
-in the unmodified Hack font is copied to `assets/Hack-NOTICE.txt`. Upstream
+in the unmodified Hack font is copied to `assets/NOTICE-Hack.txt`. Upstream
 Travis CI files and an encrypted deploy-key artifact are omitted; they
 are not build inputs.
 `Cargo.toml` and `src/pistonwindow.rs` differ from the registry archive.
