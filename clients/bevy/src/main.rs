@@ -148,8 +148,7 @@ fn setup(
     mut fonts: ResMut<Assets<Font>>,
 ) {
     // Retain Bevy's default text handle without embedding its modified subset.
-    let font = Font::from_bytes(include_bytes!("../assets/FiraMono-Medium.ttf").to_vec())
-        .expect("bundled Fira Mono font must be valid");
+    let font = Font::from_bytes(include_bytes!("../assets/FiraMono-Medium.ttf").to_vec());
     fonts
         .insert(AssetId::default(), font)
         .expect("default font asset ID must be valid");
