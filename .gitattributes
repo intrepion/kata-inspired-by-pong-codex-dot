@@ -1,2 +1,3 @@
 /scripts/release/windows/inputs-manifest.json -text
 /scripts/release/windows/inputs/** -text
+/clients/bevy/assets/FiraMono-LICENSE -text whitespace=-trailing-space,cr-at-eol
