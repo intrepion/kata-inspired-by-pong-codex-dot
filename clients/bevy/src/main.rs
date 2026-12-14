@@ -1,7 +1,7 @@
 //! Bevy owns input and presentation; pong-core owns all gameplay.
 use bevy::input::{ButtonState, keyboard::KeyboardInput};
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::{asset::AssetId, prelude::*, window::PrimaryWindow};
 use pong_core::{BALL, Game, H, PADDLE_H, PADDLE_W, State, W, WIN};
 use pong_scenario::Demo;
 
@@ -145,7 +145,15 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    mut fonts: ResMut<Assets<Font>>,
 ) {
+    // Retain Bevy's default text handle without embedding its modified subset.
+    let font = Font::from_bytes(include_bytes!("../assets/FiraMono-Medium.ttf").to_vec())
+        .expect("bundled Fira Mono font must be valid");
+    fonts
+        .insert(AssetId::default(), font)
+        .expect("default font asset ID must be valid");
+
     commands.spawn((
         Camera2d,
         bevy::render::view::Tonemapping::Linear,
