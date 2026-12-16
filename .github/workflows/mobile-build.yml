@@ -52,6 +52,15 @@ jobs:
             sha256sum "$apk"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Report full authored Android Kotlin coverage
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ./experiments/native-kotlin/gradlew -p experiments/native-kotlin --no-daemon --console=plain -PpongAndroidCoverage=true :app:reportPongAndroidCoverage
+          python3 -B tests/coverage-native-kotlin/report-android.py experiments/native-kotlin/app/build/reports/pong-android-coverage/android.xml | tee -a "$GITHUB_STEP_SUMMARY"
+
   ios:
     runs-on: macos-26
     timeout-minutes: 25
