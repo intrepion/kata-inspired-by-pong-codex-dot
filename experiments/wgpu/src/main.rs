@@ -669,3 +669,30 @@ mod quick_tap_audit {
         }
     }
 }
+
+
+#[cfg(test)]
+mod mixed_input_contract {
+    use super::*;
+
+    #[test]
+    fn fresh_opposite_tap_cancels_a_held_alias_for_one_step() {
+        for (held, tapped, direction) in [
+            (KeyCode::KeyW, KeyCode::KeyS, -1.0),
+            (KeyCode::KeyS, KeyCode::KeyW, 1.0),
+        ] {
+            let mut game = Game::new(21);
+            game.start();
+            let mut movement = MovementInput::default();
+            movement.key(held, true);
+            movement.step(&mut game);
+            let before = game.player;
+            movement.key(tapped, true);
+            movement.key(tapped, false);
+            movement.step(&mut game);
+            assert_eq!(game.player, before);
+            movement.step(&mut game);
+            assert!((game.player - before) * direction > 0.0);
+        }
+    }
+}

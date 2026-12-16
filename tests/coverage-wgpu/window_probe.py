@@ -150,6 +150,13 @@ def live(binary, env, work):
             # press so the startup action cannot share a focus-loss frame.
             x.focus(window)
             time.sleep(0.18)
+            # XKB 248 maps to the pinned Winit's unidentified evdev 240.
+            focused, revert = C.c_ulong(), C.c_int()
+            assert x.x.XGetInputFocus(x.handle, C.byref(focused), C.byref(revert))
+            assert focused.value == window
+            assert x.fake_key(x.handle, 248, 1, 0) and x.fake_key(x.handle, 248, 0, 0)
+            x.x.XSync(x.handle, 0)
+            assert " | Ready | " in x.title(window)
             tap(x, window, 0xFF0D)  # Return starts.
             until(lambda: x.title(window), lambda title: " | Playing | " in title)
             with held(x, window, ord("w")):
@@ -179,10 +186,14 @@ def live(binary, env, work):
             with held(x, window, 0xFF1B):  # Focused Escape closes this client.
                 assert proc.wait(timeout=5) == 0
         assert not x.children(), "First test window must be gone before checking WM close"
-        with app(binary, env, work, "window-close") as (proc, _):
+        quiet = {key: value for key, value in env.items() if key != "PONG_WGPU_REPORT_BACKEND"}
+        with app(binary, quiet, work, "window-close") as (proc, log):
             window = find_window(x, proc)
             close_window(x, window)
             assert proc.wait(timeout=5) == 0
+            assert "PONG_WGPU_LINUX_ADAPTER" not in log.read_text()
+            assert "PONG_WGPU_DIAGNOSTIC" not in log.read_text()
+
     print("Raw wgpu private X11: movement/release, focus pause/resume, restart, both sizes, Escape and window close passed.")
 
 
@@ -210,6 +221,19 @@ def close_window(x, window):
     x.x.XSendEvent.restype = I
     assert x.x.XSendEvent(x.handle, window, 0, 0, C.byref(event))
     x.x.XSync(x.handle, 0)
+
+
+def scripted_with_ignored_keys(binary, env, work, frames):
+    with connection(env) as x:
+        assert not x.children(), "Expected an empty private display before replay"
+        with app(binary, env, work, "scripted", "--scripted-test", "--scripted-captures", frames) as (proc, log):
+            window = find_window(x, proc)
+            x.focus(window)
+            time.sleep(0.12)
+            for key in (0xFF1B, 0xFF0D, ord("r"), 0x20):
+                tap(x, window, key)
+            assert proc.wait(timeout=44) == 0, "Replay did not finish after native action keys"
+        return log.read_text()
 
 
 def guarded_timer(binary, env, work):
