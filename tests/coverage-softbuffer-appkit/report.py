@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+from host_report import measure_native_host
 from window_fixture import check_window_events
 
 
@@ -93,3 +94,4 @@ if __name__ == "__main__":
         sys.exit("The Rust AppKit adapter can only be measured on macOS")
     with tempfile.TemporaryDirectory(prefix="pong-appkit-source-coverage-") as directory:
         measure(Path(directory))
+        measure_native_host(Path(directory), os.environ)
