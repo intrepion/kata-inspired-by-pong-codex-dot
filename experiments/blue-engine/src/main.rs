@@ -807,3 +807,51 @@ mod quick_tap_tests {
         assert!(lost.is_empty(), "{lost:?}");
     }
 }
+
+#[cfg(all(test, feature = "windowed"))]
+mod checked_windowed_contracts {
+    use super::*;
+
+    #[test]
+    fn nonfinite_wall_time_preserves_the_pending_physics_step() {
+        let mut game = Game::new(7);
+        game.start();
+        let mut accumulator = 1. / 240.;
+        let expected_remainder = accumulator;
+        let initial = game.player;
+        let mut calls = 0;
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            step_live_frame(&mut game, &mut accumulator, false, invalid, || {
+                calls += 1;
+                -1.
+            });
+            assert_eq!(accumulator, expected_remainder);
+            assert_eq!(game.player, initial);
+        }
+        step_live_frame(&mut game, &mut accumulator, false, 1. / 240., || {
+            calls += 1;
+            -1.
+        });
+        assert_eq!(calls, 1);
+        assert!(game.player < initial);
+    }
+
+    #[test]
+    fn each_five_column_glyph_row_round_trips_through_visible_runs() {
+        for row in 0..32u8 {
+            let mut restored = 0;
+            let mut previous_end = None;
+            for (start, len) in glyph_runs(row).into_iter().flatten() {
+                assert!(len > 0 && start + len <= 5);
+                if let Some(end) = previous_end {
+                    assert!(start > end, "adjacent pixels should form one run");
+                }
+                for column in start..start + len {
+                    restored |= 1 << (4 - column);
+                }
+                previous_end = Some(start + len);
+            }
+            assert_eq!(restored, row);
+        }
+    }
+}
