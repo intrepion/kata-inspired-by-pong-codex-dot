@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Exercise a Ratatui binary with synthetic terminal input in a PTY.
 
-Usage: python3 scripts/verify-ratatui-enhanced-pty.py BINARY RAW_OUTPUT [--fallback|--overlap|--stop-overlap|--ctrl-c|--fallback-ctrl-c|--small-restart|--fallback-small-restart]
+Usage: python3 scripts/verify-ratatui-enhanced-pty.py BINARY RAW_OUTPUT [--fallback|--forced-press-only|--overlap|--stop-overlap|--ctrl-c|--fallback-ctrl-c|--small-restart|--fallback-small-restart]
 RAW_OUTPUT must not exist. This is not a real-terminal or physical-input test.
 """
 import sys
 import os,pty,fcntl,termios,struct,subprocess,select,time,codecs,re,signal
-if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ('--fallback', '--overlap', '--stop-overlap', '--ctrl-c', '--fallback-ctrl-c', '--small-restart', '--fallback-small-restart')):
+if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ('--fallback', '--forced-press-only', '--overlap', '--stop-overlap', '--ctrl-c', '--fallback-ctrl-c', '--small-restart', '--fallback-small-restart')):
  raise SystemExit(__doc__)
 binary, raw_output = sys.argv[1:3]
-fallback = len(sys.argv) == 4 and sys.argv[3] in ('--fallback', '--fallback-ctrl-c', '--fallback-small-restart')
+forced = len(sys.argv) == 4 and sys.argv[3] == '--forced-press-only'
+fallback = len(sys.argv) == 4 and sys.argv[3] in ('--fallback', '--forced-press-only', '--fallback-ctrl-c', '--fallback-small-restart')
 overlap = len(sys.argv) == 4 and sys.argv[3] == '--overlap'
 stop_overlap = len(sys.argv) == 4 and sys.argv[3] == '--stop-overlap'
 ctrl_c = len(sys.argv) == 4 and sys.argv[3] in ('--ctrl-c', '--fallback-ctrl-c')
@@ -17,7 +18,7 @@ small_restart = len(sys.argv) == 4 and sys.argv[3] in ('--small-restart', '--fal
 if os.path.exists(raw_output):
  raise SystemExit('Refusing to overwrite raw output: ' + raw_output)
 m,s=pty.openpty(); fcntl.ioctl(s,termios.TIOCSWINSZ,struct.pack('HHHH',30,100,0,0)); before=termios.tcgetattr(s)
-p=subprocess.Popen([binary],stdin=s,stdout=s,stderr=s,start_new_session=True,env={**os.environ,'TERM':'xterm-256color'})
+p=subprocess.Popen([binary, *(['--press-only-input'] if forced else [])],stdin=s,stdout=s,stderr=s,start_new_session=True,env={**os.environ,'TERM':'xterm-256color'})
 log=b''; buf=''; dec=codecs.getincrementaldecoder('utf-8')('replace'); screen=[[' ']*100 for _ in range(30)]; row=col=0; query=False
 
 def pump(duration):
@@ -68,11 +69,18 @@ def paddle():
  return tuple(max(groups, key=len)) if groups else ()
 def state(expected):
  assert expected in ''.join(screen[0]), (expected, ''.join(screen[0]))
+def check_mode():
+ assert query != forced, ('unexpected capability query state', query, forced)
+ assert (b'\x1b[>11u' in log) != fallback, 'wrong keyboard protocol negotiated'
+ assert 'W/S move' in ''.join(screen[1]), 'movement help missing'
 def send(seq,secs=.14): os.write(m,seq); pump(secs)
 try:
- pump(.5)
+ deadline = time.monotonic() + 4
+ while 'Ready' not in ''.join(screen[0]) and p.poll() is None and time.monotonic() < deadline:
+  pump(.1)
+ state('Ready')
  if small_restart:
-  assert query and ('LATCHED INPUT' if fallback else 'Hold') in ''.join(screen[1]), 'requested keyboard path unavailable'
+  check_mode()
   space = b' ' if fallback else b'\x1b[32;1:1u'
   restart = b'r' if fallback else b'\x1b[114;1:1u'
   quit_key = b'q' if fallback else b'\x1b[113;1:1u'
@@ -107,20 +115,23 @@ try:
   assert query, 'terminal capability negotiation did not complete'
   state('Ready')
   send(b' ' if fallback else b'\x1b[32;1:1u'); state('Playing')
+  send(b'c' if fallback else b'\x1b[99;1:1u')
+  state('Playing')
+  assert p.poll() is None, 'plain C must not quit'
   send(b'\x03' if fallback else b'\x1b[99;5:1u')
   assert p.wait(timeout=2)==0, 'Ctrl+C did not exit cleanly'
   assert termios.tcgetattr(s)==before, 'terminal attributes not restored'
   assert b'\x1b[?1049l' in log and b'\x1b[?25h' in log, 'screen or cursor restoration sequence missing'
   print('PASS ' + ('fallback' if fallback else 'enhanced') + ' Ctrl+C exits, restores terminal attributes and emits screen/cursor restoration')
  elif fallback:
-  assert query and 'LATCHED INPUT' in ''.join(screen[1]), 'fallback keyboard path unavailable'
+  check_mode()
   state('Ready'); initial=paddle()
   send(b' '); state('Playing')
-  send(b'w',.12); moving=paddle(); pump(.15); latched=paddle()
-  assert moving[0][0] < initial[0][0] and latched != moving, (initial,moving,latched)
-  send(b'x'); stopped=paddle(); pump(.2)
+  send(b'w',.24); stopped=paddle()
+  assert stopped and stopped[0][0] < initial[0][0], (initial,stopped)
+  pump(.2)
   assert paddle() == stopped, (stopped,paddle())
-  send(b's',.15); down=paddle()
+  send(b's',.24); down=paddle()
   assert down[0][0] > stopped[0][0], (stopped,down)
   send(b' '); state('Paused'); paused=paddle()
   send(b' '); state('Playing'); pump(.2)
@@ -131,10 +142,10 @@ try:
   send(b'\x1b[I'); state('Paused'); send(b' '); state('Playing')
   send(b'q'); assert p.wait(timeout=2)==0
   assert termios.tcgetattr(s)==before, 'terminal attributes not restored'
-  print('PASS fallback: W latches up; X stops; S latches down; pause clears movement; focus loss ignores Space/R/Q until focus gain; Q exits; termios restored')
-  print('player paddle top rows:',initial[0][0],moving[0][0],latched[0][0],stopped[0][0],down[0][0],paused[0][0])
+  print('PASS press-only: bounded W/S movement without release; focus loss ignored actions; Q exited; termios restored')
+  print('player paddle top rows:',initial[0][0],stopped[0][0],down[0][0],paused[0][0])
  elif stop_overlap:
-  assert query and 'Hold' in ''.join(screen[1]), 'enhanced keyboard path unavailable'
+  check_mode()
   state('Ready'); send(b'\x1b[32;1:1u'); state('Playing')
   send(b'\x1b[120;1:1u', .03) # X press
   send(b'\x1b[115;1:1u', .10) # S pressed after X
@@ -152,7 +163,7 @@ try:
   print('PASS enhanced: X repeat and release preserve newer S movement; S release stops; Q exits; termios restored')
   print('player paddle top rows:', before_repeat[0][0], after_repeat[0][0], after_release[0][0])
  elif overlap:
-  assert query and 'Hold' in ''.join(screen[1]), 'enhanced keyboard path unavailable'
+  check_mode()
   state('Ready'); send(b'\x1b[32;1:1u'); state('Playing'); initial=paddle()
   send(b'\x1b[119;1:1u',.12); up=paddle()
   assert up[0][0] < initial[0][0], (initial,up)
@@ -172,7 +183,7 @@ try:
   print('PASS opposing W/S cancel; releasing W leaves S moving; releasing S stops; Up remains held after W release; releasing Up stops; Q exits; termios restored')
   print('player paddle top rows:',initial[0][0],up[0][0],opposed[0][0],down[0][0],stopped[0][0],alias[0][0],released[0][0])
  else:
-  assert query and 'Hold' in ''.join(screen[1]), 'enhanced keyboard path unavailable'
+  check_mode()
   state('Ready'); initial=paddle()
   send(b'\x1b[119;1:1u') # W first pressed while Ready.
   send(b'\x1b[32;1:1u'); state('Playing')
@@ -219,4 +230,5 @@ try:
   print('player paddle top rows:',initial[0][0],moving[0][0],paused[0][0],repeated[0][0],fresh[0][0])
 finally:
  if p.poll() is None: p.terminate(); p.wait(timeout=2)
+ os.close(m); os.close(s)
  with open(raw_output, 'xb') as output: output.write(log)

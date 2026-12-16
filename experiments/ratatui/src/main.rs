@@ -655,3 +655,87 @@ mod transition_clock_test {
         assert!(game.player > before, "subsequent fresh elapsed time must progress");
     }
 }
+
+#[cfg(test)]
+mod input_and_hud_edges {
+    use super::*;
+
+    fn key(code: KeyCode, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind)
+    }
+
+    #[test]
+    fn held_binding_cancels_pending_opposite_tap_for_one_step() {
+        for (held, tapped, expected) in [
+            (KeyCode::Char('w'), KeyCode::Down, -1.),
+            (KeyCode::Up, KeyCode::Down, -1.),
+            (KeyCode::Char('s'), KeyCode::Up, 1.),
+            (KeyCode::Down, KeyCode::Up, 1.),
+        ] {
+            let mut input = Input::default();
+            input.key(key(held, KeyEventKind::Press), true);
+            assert_eq!(input.step_axis(true), expected);
+            input.key(key(tapped, KeyEventKind::Press), true);
+            input.key(key(tapped, KeyEventKind::Release), true);
+            assert_eq!(input.step_axis(true), 0.);
+            assert_eq!(input.step_axis(true), expected);
+            input.key(key(held, KeyEventKind::Release), true);
+            assert_eq!(input.step_axis(true), 0.);
+        }
+    }
+
+    #[test]
+    fn pressing_an_arrow_already_held_by_letter_does_not_queue_a_second_tap() {
+        for (letter, arrow, expected) in [
+            (KeyCode::Char('w'), KeyCode::Up, -1.),
+            (KeyCode::Char('s'), KeyCode::Down, 1.),
+        ] {
+            let mut input = Input::default();
+            input.key(key(letter, KeyEventKind::Press), true);
+            assert_eq!(input.step_axis(true), expected);
+            input.key(key(arrow, KeyEventKind::Press), true);
+            input.key(key(letter, KeyEventKind::Release), true);
+            input.key(key(arrow, KeyEventKind::Release), true);
+            assert_eq!(input.step_axis(true), 0.);
+        }
+    }
+
+    #[test]
+    fn press_only_releases_do_not_extend_the_matching_repeat_window() {
+        for (binding, direction) in [(KeyCode::Up, -1.), (KeyCode::Down, 1.)] {
+            let mut input = Input::default();
+            input.key(key(binding, KeyEventKind::Press), false);
+            for _ in 1..PRESS_ONLY_STEPS {
+                assert_eq!(input.step_axis(false), direction);
+            }
+            input.key(key(binding, KeyEventKind::Repeat), false);
+            for _ in 1..PRESS_ONLY_STEPS {
+                assert_eq!(input.step_axis(false), direction);
+            }
+            input.key(key(binding, KeyEventKind::Release), false);
+            assert_eq!(input.step_axis(false), direction);
+            assert_eq!(input.step_axis(false), 0.);
+        }
+    }
+
+    #[test]
+    fn tied_terminal_snapshot_does_not_announce_a_winner() {
+        let mut game = Game::new(42);
+        game.state = State::Over;
+        game.scores = [7, 7];
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(50, 18)).unwrap();
+        term.draw(|frame| draw(frame, &game, true)).unwrap();
+        let text = cell_text(term.backend().buffer());
+        assert!(text.contains("Match over"), "{text}");
+        assert!(!text.contains("YOU WIN") && !text.contains("CPU WINS"));
+    }
+
+    #[test]
+    fn terminal_restore_is_a_noop_when_not_armed() {
+        use std::sync::atomic::Ordering;
+        assert!(!NEEDS_RESTORE.load(Ordering::SeqCst));
+        restore(false);
+        restore(true);
+        assert!(!NEEDS_RESTORE.load(Ordering::SeqCst));
+    }
+}

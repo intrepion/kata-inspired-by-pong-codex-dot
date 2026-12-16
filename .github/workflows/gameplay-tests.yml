@@ -106,3 +106,10 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-low-level/report.py
+      - name: Report Ratatui terminal coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 tests/coverage-ratatui/report.py
