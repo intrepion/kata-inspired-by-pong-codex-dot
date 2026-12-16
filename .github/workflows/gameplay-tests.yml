@@ -55,3 +55,15 @@ jobs:
           trap 'rm -rf -- "$target"' EXIT
           CARGO_TARGET_DIR="$target" cargo +stable build --locked --release --target wasm32-unknown-unknown -p pong-wasm
           node tests/coverage-pong-wasm/abi.mjs "$target/wasm32-unknown-unknown/release/pong_wasm.wasm"
+      - name: Report WebAssembly browser adapter coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          npm ci --prefix tests/coverage-ts-canvas --ignore-scripts --no-audit --no-fund
+          node tests/coverage-ts-canvas/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          target=$(mktemp -d "$RUNNER_TEMP/pong-wasm-browser.XXXXXXXX")
+          trap 'rm -rf -- "$target"' EXIT
+          CARGO_TARGET_DIR="$target" cargo +stable build --locked --release --target wasm32-unknown-unknown -p pong-wasm
+          node tests/coverage-wasm-browser/report.cjs "$target/wasm32-unknown-unknown/release/pong_wasm.wasm"
