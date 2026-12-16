@@ -933,3 +933,35 @@ mod quick_tap_audit {
         }
     }
 }
+
+#[cfg(test)]
+mod mixed_input_contract {
+    use super::*;
+
+    #[test]
+    fn a_tap_cancels_the_held_opposite_direction_for_one_physics_step() {
+        for (held, tap, sign) in [
+            (KeyCode::ArrowUp, KeyCode::KeyS, -1.),
+            (KeyCode::KeyW, KeyCode::ArrowDown, -1.),
+            (KeyCode::ArrowDown, KeyCode::KeyW, 1.),
+            (KeyCode::KeyS, KeyCode::ArrowUp, 1.),
+        ] {
+            let mut game = Game::new(7);
+            game.start();
+            let mut movement = MovementInput::default();
+            movement.key(held, true);
+            movement.step(&mut game);
+            let position = game.player;
+            movement.key(tap, true);
+            movement.key(tap, false);
+            movement.step(&mut game);
+            assert_eq!(game.player, position);
+            movement.step(&mut game);
+            assert!((game.player - position) * sign > 0.);
+            movement.key(held, false);
+            let position = game.player;
+            movement.step(&mut game);
+            assert_eq!(game.player, position);
+        }
+    }
+}
