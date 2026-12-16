@@ -326,6 +326,10 @@ impl GameState for Pong {
             2. * BALL,
             RGB::from_u8(250, 226, 160),
         );
+        // coverage-fixture:start
+        #[cfg(bracket_benchmark_coverage)]
+        let entered_after_completion = self.benchmark_done;
+        // coverage-fixture:end
         if self.benchmarking && !self.benchmark_done {
             let frames = self.benchmark.get_or_insert_with(|| {
                 pong_benchmark::Frames::new(ctx.width_pixels, ctx.height_pixels)
@@ -334,8 +338,22 @@ impl GameState for Pong {
                 self.benchmark_done = true;
                 println!("PONG_BENCHMARK {}", frames.report());
                 ctx.quitting = true;
+                // coverage-fixture:start
+                #[cfg(bracket_benchmark_coverage)]
+                {
+                    // Allow exactly one extra native callback after the real sampler finishes.
+                    ctx.quitting = false;
+                }
+                // coverage-fixture:end
             }
         }
+        // coverage-fixture:start
+        #[cfg(bracket_benchmark_coverage)]
+        if entered_after_completion {
+            println!("PONG_TEST_POST_BENCHMARK_TICK");
+            ctx.quitting = true;
+        }
+        // coverage-fixture:end
         if let Some(path) = self.demo.as_mut().and_then(|d| d.capture_path()) {
             self.capture_after_tile_upload = Some(path);
         }
