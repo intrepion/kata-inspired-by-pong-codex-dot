@@ -33,6 +33,22 @@ def authored_test_lines():
             n for match in modules for n in range(source[:match.start()].count("\n") + 1,
                                                    source[:match.end()].count("\n") + 1)
         }
+    # The example injects three small, explicitly cfg-gated seams into the
+    # otherwise identical function. Its private-only counters are not authored.
+    main = MANIFEST.parent / "src/main.rs"
+    source = main.read_text().splitlines()
+    gates = {
+        'let fault = capture_faults::current();': 1,
+        'if fault == capture_faults::Fault::Disconnect { return; }': 1,
+        'if fault == capture_faults::Fault::Unmap { buffer.unmap(); }': 1,
+        'let completed = if fault == capture_faults::Fault::WaitTimeout {': 5,
+    }
+    actual = [(line, source[line + 1].strip()) for line, text in enumerate(source)
+              if text.strip() == "#[cfg(piston_capture_coverage)]"]
+    if sorted(text for _, text in actual) != sorted(gates):
+        raise SystemExit("Unexpected Piston readback fixture scope")
+    for line, text in actual:
+        excluded[main].update(range(line + 1, line + 2 + gates[text]))
     return excluded
 
 
@@ -46,6 +62,9 @@ def measure(work, excluded):
         'rustc=$1; shift\n'
         'previous=\n'
         'for arg do\n'
+        '  if [ "$previous" = --crate-name ] && [ "$arg" = coverage_capture_formats ]; then\n'
+        '    exec "$rustc" "$@" --cfg piston_capture_coverage -C instrument-coverage -Z coverage-options=branch\n'
+        '  fi\n'
         '  if [ "$previous" = --crate-name ] && [ "$arg" = pong_piston ]; then\n'
         '    exec "$rustc" "$@" -C instrument-coverage -Z coverage-options=branch\n'
         '  fi\n'
@@ -64,19 +83,20 @@ def measure(work, excluded):
     runtime.mkdir(mode=0o700)
     features = [] if "--default-backend" in sys.argv else ["--features", "linux-opengl-probe"]
 
-    def executable(*args):
+    def executable(*args, name="pong-piston"):
         records = map(json.loads, output(
             "cargo", TOOLCHAIN, *args, "--locked", "--manifest-path", MANIFEST, *features,
             "--message-format=json", env=env).splitlines())
         paths = {item["executable"] for item in records
                  if item.get("reason") == "compiler-artifact" and item.get("executable")
-                 and item["target"]["name"] == "pong-piston"}
+                 and item["target"]["name"] == name}
         if len(paths) != 1:
             raise SystemExit("Expected one Piston executable for this build mode")
         return paths.pop()
 
     unit = executable("test", "--bin", "pong-piston", "--no-run")
     live = executable("build", "--bin", "pong-piston")
+    variants = executable("build", "--example", "coverage_capture_formats", name="coverage_capture_formats")
     subprocess.run([unit], check=True, timeout=45, cwd=ROOT, env=env)
     with display(work) as (xenv, _):
         xenv = dict(xenv, LLVM_PROFILE_FILE=str(work / "window-%p-%m.profraw"),
@@ -111,6 +131,14 @@ def measure(work, excluded):
         if not data["samples"] or data["metric"] != "frame_callback_interval_ms":
             raise SystemExit("Piston callback timer failed to report")
         print("Piston callback timer contract passed (no performance figures reported).")
+        target = work / "format-frames"
+        target.mkdir()
+        subprocess.run([variants, target], cwd=ROOT, check=True, timeout=25, env=dict(
+            xenv, LLVM_PROFILE_FILE=str(work / "formats-%p-%m.profraw")))
+        for file in ("bgra.png", "rgba.png"):
+            if (target / file).read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+                raise SystemExit(f"Invalid Piston format capture: {file}")
+
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()
                 if line.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
@@ -125,7 +153,7 @@ def measure(work, excluded):
     lines, branches, seen_sources = {}, {}, set()
     # Test instantiations of generic graphics functions may not share the
     # executable's profile hash. Export each mapping with only its own data.
-    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 3)):
+    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 3), ("formats", variants, 1)):
         profiles = sorted(work.glob(f"{label}-*.profraw"))
         if len(profiles) < minimum_runs:
             raise SystemExit(f"Missing exact profiles for {label}")
