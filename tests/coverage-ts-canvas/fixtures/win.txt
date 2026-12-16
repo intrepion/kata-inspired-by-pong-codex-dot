@@ -1,0 +1,17 @@
+# Fixed player inputs for a recorded deterministic TypeScript win.
+schema 1
+id coverage-win
+seed 0
+step_hz 120
+end_tick 5250
+report_every 5250
+event 0 start
+input 0 4 -1
+input 574 576 1
+input 1160 1176 -1
+input 1723 1740 1
+input 2298 2310 -1
+input 2858 2865 -1
+input 3445 3466 1
+input 4087 4091 -1
+input 4658 4672 -1
