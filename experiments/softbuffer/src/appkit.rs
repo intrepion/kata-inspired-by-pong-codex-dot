@@ -335,3 +335,101 @@ fn native_qa(host: &Host, surface: &mut softbuffer::Surface<Rc<Host>, Rc<Host>>,
     assert_eq!(host.poll(Duration::from_millis(20)).action, 3);
     println!("AppKit native QA: asymmetric app-owned layer readback, six native resizes, backing={tested_dimensions:?} scale={tested_scale}, synthetic Command/Control routing, movement alias releases, suppressed repeats, retained hold cleared on blur/refocus, native close and off-main rejection");
 }
+
+#[cfg(test)]
+mod event_bridge_tests {
+    use super::*;
+    use pong_low_level_common::State;
+
+    fn event(action: u32, key: u32, focused: bool) -> HostEvent {
+        HostEvent {
+            action,
+            key,
+            focused: u32::from(focused),
+            ..HostEvent::default()
+        }
+    }
+
+    #[test]
+    fn native_key_ids_match_the_frontend_and_unknown_keys_are_not_actions() {
+        for (id, key) in [
+            (1, KeyCode::KeyW),
+            (2, KeyCode::ArrowUp),
+            (3, KeyCode::KeyS),
+            (4, KeyCode::ArrowDown),
+            (5, KeyCode::Space),
+            (6, KeyCode::KeyR),
+            (7, KeyCode::Escape),
+        ] {
+            assert_eq!(KeyCode::from_id(id), Some(key));
+        }
+        let mut frontend = Frontend::default();
+        for id in [0, 8, u32::MAX] {
+            assert_eq!(KeyCode::from_id(id), None);
+            assert!(!apply_event(&mut frontend, &event(1, id, true)));
+        }
+        assert!(!apply_event(&mut frontend, &event(0, 7, true)));
+        assert_eq!(frontend.app.game.state, State::Ready);
+        assert!(apply_event(&mut frontend, &event(1, 7, true)));
+        assert!(!apply_event(&mut frontend, &event(2, 7, true)));
+    }
+
+    #[test]
+    fn focus_transition_clears_held_input_and_repeat_cannot_restart_it() {
+        for explicit_loss in [false, true] {
+            let mut f = Frontend::default();
+            assert!(!apply_event(&mut f, &event(1, 5, true)));
+            assert_eq!(f.app.game.state, State::Playing);
+            apply_event(&mut f, &event(1, 1, true));
+            assert!(f.app.up);
+            apply_event(
+                &mut f,
+                &HostEvent {
+                    lost_focus: u32::from(explicit_loss),
+                    ..event(0, 0, false)
+                },
+            );
+            assert_eq!(f.app.game.state, State::Paused);
+            assert!(!f.app.up);
+            assert!(!apply_event(&mut f, &event(1, 7, false)));
+            apply_event(&mut f, &event(1, 5, true));
+            apply_event(
+                &mut f,
+                &HostEvent {
+                    repeat: 1,
+                    ..event(1, 1, true)
+                },
+            );
+            assert!(!f.app.up);
+            apply_event(&mut f, &event(1, 2, true));
+            assert!(f.app.up);
+            apply_event(&mut f, &event(2, 2, true));
+            assert!(!f.app.up);
+        }
+    }
+
+    #[test]
+    fn scripted_and_benchmark_modes_ignore_native_interactive_actions() {
+        for benchmarking in [false, true] {
+            let mut f = Frontend {
+                benchmarking,
+                demo: if benchmarking {
+                    None
+                } else {
+                    Some(pong_scenario::Demo::new(None))
+                },
+                ..Frontend::default()
+            };
+            f.app.game.start();
+            f.focused = true;
+            f.app.up = true;
+            apply_event(&mut f, &event(0, 0, false));
+            assert!(!f.focused);
+            assert!(f.app.up);
+            assert_eq!(f.app.game.state, State::Playing);
+            assert!(!apply_event(&mut f, &event(1, 7, true)));
+            assert!(!apply_event(&mut f, &event(1, 5, true)));
+            assert_eq!(f.app.game.state, State::Playing);
+        }
+    }
+}
