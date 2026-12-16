@@ -69,7 +69,8 @@ def measure(work, excluded, source_snapshot):
                RUSTC_WRAPPER=str(wrapper), RUSTC_WORKSPACE_WRAPPER="",
                RUSTFLAGS="")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-    for name in ("PONG_BLUE_TEST_WINNER", "PONG_BLUE_TEST_RECT", "PONG_BLUE_TEST_CAPTURE_FORMAT"):
+    for name in ("PONG_BLUE_TEST_WINNER", "PONG_BLUE_TEST_RECT", "PONG_BLUE_TEST_CAPTURE_FORMAT",
+                 "PONG_BLUE_TEST_SCENARIO_ROLLOVER"):
         env.pop(name, None)
     runtime = work / "runtime"
     runtime.mkdir(mode=0o700)
@@ -144,6 +145,12 @@ def measure(work, excluded, source_snapshot):
         if not data["samples"] or data["metric"] != "frame_callback_interval_ms":
             raise SystemExit("Blue Engine callback timer failed to report")
         print("Blue Engine windowed timer completed (no performance figures reported).")
+        rollover = output(live, "--benchmark",
+                          env=dict(xenv, PONG_BLUE_TEST_SCENARIO_ROLLOVER="1"), timeout=45)
+        if ("Blue Engine primed a completed scenario for the live timer rollover check." not in rollover
+                or not any(row.startswith("PONG_BENCHMARK ") for row in rollover.splitlines())):
+            raise SystemExit("Blue Engine scenario rollover fixture did not complete")
+        print("Blue Engine windowed timer finished after a primed scenario rollover.")
         check_live_window(live, xenv, work)
     winning_work = work / "winning-window"
     winning_work.mkdir()
@@ -201,7 +208,7 @@ def measure(work, excluded, source_snapshot):
     lines, branches, seen_sources = {}, {}, set()
     # Test instantiations of generic graphics functions may not share the
     # executable's profile hash. Export each mapping with only its own data.
-    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 5),
+    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 6),
                                                 ("headless", headless, 3)):
         profiles = sorted(work.glob(f"{label}-*.profraw"))
         if len(profiles) < minimum_runs:
