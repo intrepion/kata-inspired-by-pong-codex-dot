@@ -1,5 +1,6 @@
 package com.intrepion.pong.nativekotlin
 
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -21,6 +22,11 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLegacyBitmap
+import java.io.IOException
+import java.io.OutputStream
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -186,6 +192,84 @@ class AndroidFrontendCoverageTest {
         assertEquals(6, done.getInt("captureCount"))
     }
 
+    @Test
+    fun theReplayViewStopsAdvancingOnlyAfterWritingItsFinalFrame() {
+        val app = RuntimeEnvironment.getApplication()
+        val root = File(app.filesDir, "replays")
+        val prior = root.listFiles().orEmpty().toSet()
+        val view = PongView(app, scripted = true)
+        val dir = (root.listFiles().orEmpty().toSet() - prior).single()
+        view.layout(0, 0, 220, 210)
+        val bitmap = Bitmap.createBitmap(220, 210, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            repeat(1440) { view.draw(canvas) }
+            val complete = File(dir, "complete.json")
+            val before = complete.readText()
+            assertEquals(6, JSONObject(before).getInt("captureCount"))
+            val telemetry = File(dir, "telemetry.jsonl").readText()
+            repeat(3) { view.draw(canvas) }
+            assertEquals(before, complete.readText())
+            assertEquals(telemetry, File(dir, "telemetry.jsonl").readText())
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun replayRejectsAnAppFilesLocationThatIsNotADirectory() {
+        val app = RuntimeEnvironment.getApplication()
+        val file = File.createTempFile("not-a-directory-", ".tmp", app.filesDir)
+        val context = object : ContextWrapper(app) {
+            override fun getFilesDir(): File = file
+        }
+        assertThrows(IllegalStateException::class.java) { AndroidReplay(context) }
+        assertTrue(file.isFile)
+    }
+
+    @Test
+    @Config(shadows = [RejectPngBitmap::class])
+    @GraphicsMode(GraphicsMode.Mode.LEGACY)
+    fun replayRejectsAReportedEncoderFailure() {
+        val app = RuntimeEnvironment.getApplication()
+        val root = File(app.filesDir, "replays")
+        val prior = root.listFiles().orEmpty().toSet()
+        val replay = AndroidReplay(app)
+        val dir = (root.listFiles().orEmpty().toSet() - prior).single()
+        repeat(120) { replay.advance() }
+        assertThrows(IllegalStateException::class.java) {
+            replay.capture(32, 24) { it.drawColor(Color.MAGENTA) }
+        }
+        assertEquals(0L, File(dir, "tick-0120.png").length())
+        assertFalse(File(dir, "complete.json").exists())
+    }
+
+    @Test
+    fun aReplayCompletionReportsAnAppOwnedStorageFailureWithoutLosingTheFrames() {
+        val app = RuntimeEnvironment.getApplication()
+        val root = File(app.filesDir, "replays")
+        val prior = root.listFiles().orEmpty().toSet()
+        val replay = AndroidReplay(app)
+        val dir = (root.listFiles().orEmpty().toSet() - prior).single()
+        val render: (Canvas) -> Unit = { it.drawColor(Color.MAGENTA) }
+        repeat(1439) {
+            replay.advance()
+            replay.capture(32, 24, render)
+        }
+        val completion = File(dir, "complete.json")
+        assertTrue(completion.mkdir())
+        replay.advance()
+        assertTrue(replay.scenario.finished)
+        assertThrows(IOException::class.java) { replay.capture(32, 24, render) }
+        assertTrue(File(dir, "tick-1440.png").length() > 0)
+        val moved = File(root, dir.name + "-saved")
+        assertTrue(dir.renameTo(moved))
+        assertTrue(dir.createNewFile())
+        assertThrows(IOException::class.java) { replay.capture(32, 24, render) }
+        assertEquals(6, moved.listFiles().orEmpty().count { it.extension == "png" })
+        assertTrue(File(moved, "telemetry.jsonl").isFile)
+    }
+
     private fun send(view: View, action: Int, index: Int, vararg points: Pair<Int, Float>): Boolean {
         val properties = points.map { point -> MotionEvent.PointerProperties().apply {
             id = point.first
@@ -201,4 +285,11 @@ class AndroidFrontendCoverageTest {
             points.size, properties, coordinates, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
         return try { view.onTouchEvent(event) } finally { event.recycle() }
     }
+}
+
+/** Simulate the encoder's documented false return without touching the real filesystem beyond the test app directory. */
+@Implements(Bitmap::class)
+class RejectPngBitmap : ShadowLegacyBitmap() {
+    @Implementation
+    override fun compress(format: Bitmap.CompressFormat, quality: Int, stream: OutputStream): Boolean = false
 }

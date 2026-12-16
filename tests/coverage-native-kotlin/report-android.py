@@ -21,12 +21,16 @@ def main():
     if package is None:
         raise SystemExit("No authored Android bytecode coverage records")
     files = {f.get("name"): f for f in package.findall("./sourcefile")}
+    # Kotlin may emit an empty source-map placeholder for stdlib inline calls.
+    stdlib = files.get("Comparisons.kt")
+    if stdlib is not None and not list(stdlib):
+        del files["Comparisons.kt"]
     if set(files) != AUTHORED:
         raise SystemExit(f"Unexpected Android source inventory: {sorted(files)}")
     suite = ROOT / "experiments/native-kotlin/app/build/test-results/testDebugUnitTest"
     results = suite / "TEST-com.intrepion.pong.nativekotlin.AndroidFrontendCoverageTest.xml"
     frontend = ET.parse(results).getroot()
-    if int(frontend.get("tests", "0")) < 4 or any(int(frontend.get(name, "0")) for name in ("failures", "errors", "skipped")):
+    if int(frontend.get("tests", "0")) < 8 or any(int(frontend.get(name, "0")) for name in ("failures", "errors", "skipped")):
         raise SystemExit("Android frontend suite did not fully execute")
     print("Android Kotlin frontend lifecycle, pointer input, drawing and replay tests passed.")
     print("Android Kotlin exact source:", subprocess.check_output(
