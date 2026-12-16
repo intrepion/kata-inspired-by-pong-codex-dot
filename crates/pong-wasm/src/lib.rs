@@ -88,6 +88,63 @@ pub extern "C" fn demo_report_len() -> usize {
 mod demo_tests {
     use super::*;
     #[test]
+    fn abi_fields_follow_simulation_during_pause_resume_and_restart() {
+        let mut expected = Game::new(73);
+        init(73);
+        assert_eq!(value(6), 0.);
+        assert_eq!(value(1234), 0., "unknown ABI slots return zero");
+        start();
+        expected.start();
+        for _ in 0..20 {
+            step(1. / 120., -1.);
+            expected.step(1. / 120., -1.);
+        }
+        let snapshot = [
+            expected.player,
+            expected.cpu,
+            expected.ball.x,
+            expected.ball.y,
+            expected.scores[0] as f32,
+            expected.scores[1] as f32,
+            1.,
+            expected.serve,
+        ];
+        assert_eq!((0..8).map(value_for_test).collect::<Vec<_>>(), snapshot);
+        pause();
+        assert_eq!(value(6), 2.);
+        step(0.02, 1.);
+        assert_eq!(value(0), snapshot[0]);
+        toggle_pause();
+        step(0.02, 1.);
+        assert_eq!(value(6), 1.);
+        assert!(value(0) > snapshot[0]);
+        start();
+        assert_eq!([value(0), value(4), value(5)], [H / 2., 0., 0.]);
+    }
+
+    fn value_for_test(index: u32) -> f32 {
+        value(index)
+    }
+
+    #[test]
+    fn abi_reports_terminal_state_and_telemetry_length() {
+        init(42);
+        start();
+        // A terminal Game is observable through state slot 6, regardless of winner.
+        GAME.with(|game| {
+            let mut game = game.borrow_mut();
+            game.scores = [0, WIN];
+            game.state = State::Over;
+        });
+        assert_eq!(value(6), 3.);
+        assert_eq!(value(5), WIN as f32);
+        let pointer = demo_report();
+        assert!(!pointer.is_null());
+        REPORT.with(|report| assert_eq!(demo_report_len(), report.borrow().len()));
+        assert!(demo_report_len() > 0);
+    }
+
+    #[test]
     fn exported_replay_matches_shared_scenario() {
         let mut expected = Game::new(pong_scenario::SEED);
         let mut scenario = pong_scenario::Scenario::default();

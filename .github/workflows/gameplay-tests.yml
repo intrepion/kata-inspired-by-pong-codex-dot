@@ -43,3 +43,15 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-pong-scenario/report.py
+      - name: Report Rust WebAssembly bridge coverage and ABI
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 tests/coverage-pong-wasm/report.py
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          target=$(mktemp -d "$RUNNER_TEMP/pong-wasm-abi.XXXXXXXX")
+          trap 'rm -rf -- "$target"' EXIT
+          CARGO_TARGET_DIR="$target" cargo +stable build --locked --release --target wasm32-unknown-unknown -p pong-wasm
+          node tests/coverage-pong-wasm/abi.mjs "$target/wasm32-unknown-unknown/release/pong_wasm.wasm"
