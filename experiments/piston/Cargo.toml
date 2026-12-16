@@ -18,3 +18,7 @@ pong-benchmark = { path = "../../crates/pong-benchmark" }
 piston_window = { path = "../../vendor/piston_window-0.148.0" }
 objc2-foundation = { path = "../../vendor/objc2-foundation-0.2.2" }
 piston2d-wgpu_graphics = { path = "../../vendor/piston2d-wgpu_graphics-0.14.0" }
+
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(piston_capture_coverage)'] }

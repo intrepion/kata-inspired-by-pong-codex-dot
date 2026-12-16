@@ -958,16 +958,28 @@ fn capture(
     window.queue.submit([encoder.finish()]);
     if let (Some(path), Some((buffer, stride))) = (capture, readback) {
         let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(piston_capture_coverage)]
+        let fault = capture_faults::current();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            #[cfg(piston_capture_coverage)]
+            if fault == capture_faults::Fault::Disconnect { return; }
             let _ = tx.send(result);
         });
-        window
+        #[cfg(piston_capture_coverage)]
+        if fault == capture_faults::Fault::Unmap { buffer.unmap(); }
+        let completed = window
             .device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(std::time::Duration::from_secs(5)),
-            })
-            .map_err(|e| e.to_string())?;
+            });
+        #[cfg(piston_capture_coverage)]
+        let completed = if fault == capture_faults::Fault::WaitTimeout {
+            Err(wgpu::PollError::Timeout)
+        } else {
+            completed
+        };
+        completed.map_err(|e| e.to_string())?;
         rx.recv_timeout(std::time::Duration::from_secs(1))
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
@@ -1106,5 +1118,32 @@ mod checked_piston_contracts {
         key_release(&mut held, &mut pressed, Key::Up);
         assert!(!key_press(&mut game, &mut held, &mut pressed, Key::Up));
         assert_eq!(held, [false, true, false, false]);
+    }
+}
+
+#[cfg(test)]
+mod enter_while_playing_tests {
+    use super::*;
+
+    #[test]
+    fn enter_while_playing_does_not_restart_or_discard_a_pending_tap() {
+        let now = Instant::now();
+        let mut clock = UpdateClock::new(now);
+        for key in [Key::Return, Key::NumPadEnter] {
+            let mut game = Game::new(42);
+            game.start();
+            game.scores = [3, 2];
+            let mut input = LiveInput::default();
+            let mut focused = true;
+            input.pending = [true, false];
+            let press = Event::Input(Input::Button(ButtonArgs {
+                state: ButtonState::Press, button: Button::Keyboard(key), scancode: None,
+            }), None);
+            input.event(&mut game, &mut focused, &press, &mut clock, now);
+            assert_eq!(game.state, State::Playing);
+            assert_eq!(game.scores, [3, 2]);
+            assert_eq!(input.step_axis(), -1.);
+            assert_eq!(input.step_axis(), 0.);
+        }
     }
 }
