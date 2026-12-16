@@ -200,8 +200,24 @@ jobs:
           test "${#manifests[@]}" -eq 1
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           PONG_TEST_VULKAN_ICD="${manifests[0]}" CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-pixels/report.py
+
+  bracket-lib-coverage:
+    # The pinned renderer's pixel format is not available on the current
+    # ubuntu-latest image. Keep this report separate from required gameplay.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Select optional coverage reports
+        id: report_scope
+        continue-on-error: true
+        run: python3 -B scripts/select-pong-coverage.py "$GITHUB_OUTPUT"
       - name: Report Bracket-lib Linux OpenGL coverage
-        if: github.event_name == 'pull_request' && steps.report_scope.outputs.bracket_lib != 'false'
+        if: steps.report_scope.outputs.bracket_lib != 'false'
         continue-on-error: true
         timeout-minutes: 6
         run: |
