@@ -36,14 +36,27 @@ def authored_test_lines():
                                                    source[:match.end()].count("\n") + 1)
         }
         seams = list(re.finditer(
-            r'^        #\[cfg\(all\(target_os = "linux", test, not\(feature = "linux-opengl-probe"\)\)\)\]\n'
-            r'        let acquire_frame = \|\| private_surface_contract::acquire_frame\(acquire_frame\);$',
+            r'^ +#\[cfg\(all\(target_os = "linux", test, not\(feature = "linux-opengl-probe"\)\)\)\]\n'
+            r' +(?:let acquire_frame = \|\| private_surface_contract::acquire_frame\(acquire_frame\)'
+            r'|let capture_format = private_surface_contract::capture_format\(capture_format\)'
+            r'|let format = private_surface_contract::capture_format\(format\)'
+            r'|private_surface_contract::assert_real_capture_format\(\)'
+            r'|let polled = private_surface_contract::poll_result\(polled\)'
+            r'|let received = private_surface_contract::callback_result\(received\));$',
             source, re.M))
-        if len(seams) != (1 if path.name == "renderer.rs" else 0):
+        if len(seams) != (6 if path.name == "renderer.rs" else 0):
             raise SystemExit(f"Unexpected raw wgpu test-only acquisition fixture: {path.name}")
         for match in seams:
             start = source[:match.start()].count("\n") + 1
             excluded[path].update((start, start + 1))
+        fatal_seams = list(re.finditer(
+            r'^        // fatal-coverage-fixture:start\n[\s\S]*?^        // fatal-coverage-fixture:end$',
+            source, re.M))
+        if len(fatal_seams) != (1 if path.name == "renderer.rs" else 0):
+            raise SystemExit(f"Unexpected raw wgpu fatal exit fixture: {path.name}")
+        for match in fatal_seams:
+            start = source[:match.start()].count("\n") + 1
+            excluded[path].update(range(start, start + match[0].count("\n") + 1))
     return excluded
 
 
@@ -86,10 +99,10 @@ def measure(work, excluded, source_snapshot, opengl, counter_output):
                       "VK_LOADER_LAYERS_DISABLE": "~implicit~", "WGPU_BACKEND": "vulkan"}
     features = ("--features", "linux-opengl-probe") if opengl else ()
 
-    def executable(*args):
+    def build_executable(*args, rustc_args=()):
         records = map(json.loads, output(
             "cargo", TOOLCHAIN, *args, *features, "--locked", "--manifest-path", MANIFEST,
-            "--message-format=json", env=env).splitlines())
+            "--message-format=json", *rustc_args, env=env).splitlines())
         paths = {item["executable"] for item in records
                  if item.get("reason") == "compiler-artifact" and item.get("executable")
                  and item["target"]["name"] == "pong-wgpu"}
@@ -97,8 +110,8 @@ def measure(work, excluded, source_snapshot, opengl, counter_output):
             raise SystemExit("Expected one raw wgpu executable for this build mode")
         return paths.pop()
 
-    unit = executable("test", "--bin", "pong-wgpu", "--no-run")
-    live = executable("build", "--bin", "pong-wgpu")
+    unit = build_executable("test", "--bin", "pong-wgpu", "--no-run")
+    live = build_executable("build", "--bin", "pong-wgpu")
     subprocess.run([unit], check=True, timeout=45, cwd=ROOT, env=env)
     with display(work) as (xenv, _):
         xenv = dict(xenv, LLVM_PROFILE_FILE=str(work / "window-%p-%m.profraw"),
@@ -125,6 +138,10 @@ def measure(work, excluded, source_snapshot, opengl, counter_output):
                             "renderer::private_surface_contract::frontend_skips_missing_frame_then_exits_on_fatal_validation"],
                            cwd=work, env=renderer_env, timeout=25, check=True)
             print("Raw wgpu frontend skipped an unpresented frame, resumed sampling, and exited on fatal validation.")
+            subprocess.run([unit, "--ignored", "--exact",
+                            "renderer::private_surface_contract::capture_readback_errors_do_not_write_png_and_the_next_capture_succeeds"],
+                           cwd=work, env=renderer_env, timeout=25, check=True)
+            print("Raw wgpu capture rejects unsupported formats and readback errors without writing PNGs.")
         live_controls(live, xenv, work)
         frames = work / "frames"
         result = scripted_with_ignored_keys(live, xenv, work, frames)
@@ -157,6 +174,20 @@ def measure(work, excluded, source_snapshot, opengl, counter_output):
                     or not data["resized"]):
                 raise SystemExit("Raw wgpu callback timer failed to report")
             print("Raw wgpu guarded timer handled action keys, focus and resize (no performance figures reported).")
+            normal = work / "normal-pong-wgpu"
+            Path(live).rename(normal)
+            fatal = build_executable("rustc", "--bin", "pong-wgpu",
+                                     rustc_args=("--", "--cfg", "raw_wgpu_fatal_probe"))
+            fatal_env = dict(xenv, PONG_WGPU_PRIVATE_FATAL_PROBE="1",
+                             LLVM_PROFILE_FILE=str(work / "fatal-%p-%m.profraw"))
+            failed = subprocess.run([fatal], cwd=work, env=fatal_env, text=True, capture_output=True, timeout=20)
+            if failed.returncode != 1 or "Render: Surface validation failed" not in failed.stderr:
+                raise SystemExit("Expected injected surface validation to exit the raw wgpu process with code 1")
+            print("Raw wgpu standalone process returned exit code 1 after a fatal renderer result.")
+            live = normal
+    runs = [("unit", unit, 1), ("window", live, 3)]
+    if not opengl:
+        runs.append(("fatal", fatal, 1))
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()
                 if line.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
@@ -171,7 +202,7 @@ def measure(work, excluded, source_snapshot, opengl, counter_output):
     lines, branches, seen_sources = {}, {}, set()
     # Test instantiations of generic graphics functions may not share the
     # executable's profile hash. Export each mapping with only its own data.
-    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 3)):
+    for label, executable, minimum_runs in runs:
         profiles = sorted(work.glob(f"{label}-*.profraw"))
         if len(profiles) < minimum_runs:
             raise SystemExit(f"Missing exact profiles for {label}")

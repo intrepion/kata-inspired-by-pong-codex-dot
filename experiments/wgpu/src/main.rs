@@ -680,6 +680,8 @@ mod mixed_input_contract {
         for (held, tapped, direction) in [
             (KeyCode::KeyW, KeyCode::KeyS, -1.0),
             (KeyCode::KeyS, KeyCode::KeyW, 1.0),
+            (KeyCode::ArrowUp, KeyCode::KeyS, -1.0),
+            (KeyCode::ArrowDown, KeyCode::KeyW, 1.0),
         ] {
             let mut game = Game::new(21);
             game.start();
