@@ -116,4 +116,30 @@ mod tests {
         assert!(!r.contains("NaN"));
         assert!(r.contains("\"samples\":0"));
     }
+
+    #[test]
+    fn a_public_callback_alone_cannot_report_an_interval_or_finish() {
+        let mut frames = Frames::new(900, 500);
+        assert!(!frames.frame(900, 500));
+        let report = frames.report();
+        assert!(report.contains("\"metric\":\"frame_callback_interval_ms\""));
+        assert!(report.contains("\"samples\":0"));
+        assert!(report.contains("\"intervals_ms\":[]"));
+        assert!(report.contains("\"resized\":false"));
+    }
+
+    #[test]
+    fn reports_keep_callback_order_while_percentiles_use_sorted_intervals() {
+        let mut frames = Frames::new(900, 500);
+        let start = frames.start + Duration::from_secs(5);
+        for millis in [0, 40, 50, 70] {
+            assert!(!frames.frame_at(start + Duration::from_millis(millis), 900, 500));
+        }
+        let report = frames.report();
+        assert!(report.contains("\"samples\":3"));
+        assert!(report.contains("\"intervals_ms\":[40.0, 10.0, 20.0]"));
+        assert!(report.contains("\"p50_ms\":20,"));
+        assert!(report.contains("\"p95_ms\":40,"));
+        assert!(report.contains("\"p99_ms\":40,"));
+    }
 }
