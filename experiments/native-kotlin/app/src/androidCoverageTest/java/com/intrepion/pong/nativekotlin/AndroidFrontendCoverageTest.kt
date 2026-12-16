@@ -38,7 +38,7 @@ class AndroidFrontendCoverageTest {
             try {
                 val controller = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra("pong_scripted", requested))
                 val activity = controller.setup().get()
-                val column = activity.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as LinearLayout
+                val column = requireNotNull(activity.findViewById<android.view.ViewGroup>(android.R.id.content)).getChildAt(0) as LinearLayout
                 val view = column.getChildAt(1) as PongView
                 val buttons = column.getChildAt(2) as LinearLayout
                 val start = buttons.getChildAt(0) as Button
@@ -77,7 +77,7 @@ class AndroidFrontendCoverageTest {
         try {
             val controller = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra("pong_scripted", true))
             val activity = controller.setup().get()
-            val column = activity.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as LinearLayout
+            val column = requireNotNull(activity.findViewById<android.view.ViewGroup>(android.R.id.content)).getChildAt(0) as LinearLayout
             val view = column.getChildAt(1) as PongView
             val buttons = column.getChildAt(2) as LinearLayout
             assertTrue(view.scripted)
