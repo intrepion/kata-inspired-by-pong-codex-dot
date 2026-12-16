@@ -1,0 +1,8 @@
+# A stationary paddle loses against the same deterministic opponent.
+schema 1
+id coverage-loss
+seed 9
+step_hz 120
+end_tick 4450
+report_every 4450
+event 0 start
