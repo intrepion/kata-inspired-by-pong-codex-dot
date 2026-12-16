@@ -172,9 +172,13 @@ impl Renderer {
                 .create_metal_surface(&info, None)?
         };
         #[cfg(not(target_os = "macos"))]
-        let surface = ash_window::create_surface(
-            &entry, &instance, display, window.window_handle()?.as_raw(), None,
-        )?;
+        let handle = window.window_handle()?.as_raw();
+        #[cfg(not(target_os = "macos"))]
+        let create_surface = || ash_window::create_surface(&entry, &instance, display, handle, None);
+        #[cfg(all(target_os = "linux", test))]
+        let create_surface = || private_vulkan_contract::surface_creation(create_surface);
+        #[cfg(not(target_os = "macos"))]
+        let surface = create_surface()?;
         init.surface = Some(surface);
         #[cfg(all(target_os = "linux", test))]
         private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::Surface)?;
@@ -776,6 +780,7 @@ mod private_vulkan_contract {
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub(super) enum InitStage {
         Instance,
+        SurfaceCall,
         Surface,
         Device,
         Pool,
@@ -797,6 +802,16 @@ mod private_vulkan_contract {
         })
     }
 
+    pub(super) fn surface_creation(
+        real: impl FnOnce() -> std::result::Result<vk::SurfaceKHR, vk::Result>,
+    ) -> std::result::Result<vk::SurfaceKHR, vk::Result> {
+        if FAIL_INIT_AFTER.get() == Some(InitStage::SurfaceCall) {
+            FAIL_INIT_AFTER.set(None);
+            return Err(vk::Result::ERROR_SURFACE_LOST_KHR);
+        }
+        real()
+    }
+
     #[test]
     #[ignore = "run only on the isolated X11 display with software Vulkan"]
     #[allow(deprecated)]
@@ -813,6 +828,7 @@ mod private_vulkan_contract {
         ).unwrap());
         for stage in [
             InitStage::Instance,
+            InitStage::SurfaceCall,
             InitStage::Surface,
             InitStage::Device,
             InitStage::Pool,
@@ -824,7 +840,11 @@ mod private_vulkan_contract {
                 Ok(_) => panic!("expected injected initialization failure after {stage:?}"),
                 Err(error) => error,
             };
-            assert_eq!(error.to_string(), format!("test stopped after {stage:?}"));
+            if stage == InitStage::SurfaceCall {
+                assert_eq!(error.downcast_ref::<vk::Result>(), Some(&vk::Result::ERROR_SURFACE_LOST_KHR));
+            } else {
+                assert_eq!(error.to_string(), format!("test stopped after {stage:?}"));
+            }
             assert_eq!(FAIL_INIT_AFTER.get(), None);
             let mut recovered = unsafe { Renderer::new(window.clone(), false) }.unwrap();
             let result = unsafe { recovered.draw(&App::default(), &mut None) }.unwrap();
