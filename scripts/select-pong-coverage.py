@@ -26,6 +26,27 @@ REPORTS = {
                'experiments/raylib-rs/', *SHARED, 'crates/pong-benchmark/'),
 }
 
+# Reserve names for native adapters so adding a report need not force a full
+# optional rerun solely to register the client in this selector.
+NATIVE_CLIENTS = {
+    "sdl3": "experiments/sdl3/",
+    "ash": "experiments/ash/",
+    "bevy": "clients/bevy/",
+    "blue_engine": "experiments/blue-engine/",
+    "bracket_lib": "experiments/bracket-lib/",
+    "macroquad": "clients/macroquad/",
+    "miniquad": "experiments/miniquad/",
+    "piston": "experiments/piston/",
+    "pixels": "experiments/pixels/",
+    "wgpu": "experiments/wgpu/",
+    "native_kotlin": "experiments/native-kotlin/",
+    "native_swift": "experiments/native-swift/",
+}
+for name, client in NATIVE_CLIENTS.items():
+    REPORTS[name] = (client, f"tests/coverage-{name.replace('_', '-')}/",
+                     "tests/coverage-softbuffer/private_x11.py", *NATIVE, *SHARED)
+
+
 def affected(path, rule):
     return path.startswith(rule) if rule.endswith('/') else path == rule
 
