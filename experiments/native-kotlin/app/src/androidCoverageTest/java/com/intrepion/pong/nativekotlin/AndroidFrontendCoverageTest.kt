@@ -35,6 +35,21 @@ import java.io.File
 @LooperMode(LooperMode.Mode.PAUSED)
 class AndroidFrontendCoverageTest {
     @Test
+    fun replayIgnoresAnUnknownProgrammaticEventAndContinues() {
+        // Parsing rejects unknown actions, but callers can construct a manifest.
+        val manifest = ScenarioManifest("programmatic", 1uL, 60, 3, 1,
+            listOf(ScenarioEvent(0, "unknown"), ScenarioEvent(1, "start")),
+            emptyList(), emptyList())
+        val replay = ScenarioReplay(manifest)
+        replay.step()
+        assertEquals(1L, replay.tick)
+        assertEquals(GameState.READY, replay.game.state)
+        replay.step()
+        assertEquals(2L, replay.tick)
+        assertEquals(GameState.PLAYING, replay.game.state)
+    }
+
+    @Test
     fun normalActivityButtonsPauseAndResumeAndInsets() {
         for ((requested, debug) in listOf(false to true, true to false)) {
             val app = RuntimeEnvironment.getApplication()
