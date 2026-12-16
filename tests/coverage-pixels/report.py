@@ -8,7 +8,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'coverage-softbuffer'))
 from private_x11 import display
-from window_probe import guarded_timer, live as live_controls
+from window_probe import guarded_replay, guarded_timer, live as live_controls
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/pixels/Cargo.toml"
@@ -26,13 +26,20 @@ def authored_test_lines():
     excluded = {}
     for path in SOURCES:
         source = path.read_text()
-        modules = list(re.finditer(r"^#\[cfg\(test\)\]\nmod [a-z_]+ \{\n[\s\S]*?^}\s*$", source, re.M))
-        if len(modules) != source.count("#[cfg(test)]"):
+        modules = list(re.finditer(r'^#\[cfg\((?:test|all\(test, target_os = "linux"\))\)\]\nmod [a-z_]+ \{\n[\s\S]*?^}\s*$', source, re.M))
+        if len(modules) != source.count("#[cfg(test)]") + (path.name == "main.rs"):
             raise SystemExit(f"Unexpected inline test module: {path.name}")
         excluded[path] = {
             n for match in modules for n in range(source[:match.start()].count("\n") + 1,
                                                    source[:match.end()].count("\n") + 1)
         }
+        if path.name == "main.rs":
+            test_hook = ('                    #[cfg(all(test, target_os = "linux"))]\n'
+                         '                    let rendered = window_fault_tests::render_result(rendered);\n')
+            if source.count(test_hook) != 1:
+                raise SystemExit("Unexpected Pixels test hook")
+            start = source[:source.index(test_hook)].count("\n") + 1
+            excluded[path].update([start, start + 1])
     return excluded
 
 
@@ -92,10 +99,18 @@ def measure(work, excluded):
         for key in ("VK_ADD_DRIVER_FILES", "VK_INSTANCE_LAYERS", "VK_LAYER_PATH",
                     "VK_ADD_LAYER_PATH", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"):
             xenv.pop(key, None)
+        for fault in ("resize", "render"):
+            result = output(unit, "--ignored", "--exact", "window_fault_tests::owned_window_failures_stop_the_event_loop",
+                            "--nocapture", env=dict(xenv, PONG_PIXELS_REPORT_FAULT=fault,
+                                LLVM_PROFILE_FILE=str(work / "unit-%p-%m.profraw")),
+                            stderr=subprocess.STDOUT, timeout=30)
+            marker = f"Pixels window fault exited after {fault} error."
+            if marker not in result:
+                raise SystemExit(f"Missing expected renderer failure: {result}")
+            print(marker)
         live_controls(live, xenv, work)
         frames = work / "frames"
-        result = output(live, "--scripted-test", "--scripted-captures", frames,
-                        env=xenv, stderr=subprocess.STDOUT, timeout=44)
+        result = guarded_replay(live, xenv, work, frames)
         rows = [json.loads(line) for line in result.splitlines() if line.startswith("{")]
         if len(rows) != 13 or rows[-1]["tick"] != 1440 or not rows[-1]["finished"]:
             raise SystemExit("Incomplete Pixels replay")
@@ -110,7 +125,7 @@ def measure(work, excluded):
                 raise SystemExit(f"Invalid replay PNG: {frame.name}")
             if tuple(int.from_bytes(header[i:i+4], "big") for i in (16, 20)) != (900, 500):
                 raise SystemExit(f"Unexpected replay PNG size: {frame.name}")
-        print("Pixels replay verified: 13 telemetry states and six app-owned frames.")
+        print("Pixels replay ignored live keys and verified 13 telemetry states and six app-owned frames.")
         result = guarded_timer(live, xenv, work)
         data, = [json.loads(row.removeprefix("PONG_BENCHMARK "))
                  for row in result.splitlines() if row.startswith("PONG_BENCHMARK ")]
