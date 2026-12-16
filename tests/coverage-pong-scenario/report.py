@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -29,7 +30,7 @@ def run(args, *, cwd=ROOT, env=None, expect=None):
     return result.stdout
 
 
-def report(llvm, name, objects, source, profile, last_line):
+def coverage(llvm, objects, source, profile, last_line):
     flags = [objects[0], *(f"-object={p}" for p in objects[1:]), f"-instr-profile={profile}", source]
     lines = {}
     for row in run([llvm / "llvm-cov", "show", *flags]).splitlines():
@@ -40,13 +41,17 @@ def report(llvm, name, objects, source, profile, last_line):
                 raise RuntimeError("Duplicate canonical source line")
             lines[index] = match[2] != "0"
     raw = json.loads(run([llvm / "llvm-cov", "export", *flags]))
-    record, = [f for data in raw["data"] for f in data["files"] if Path(f["filename"]).resolve() == source]
+    record, = [f for data in raw["data"] for f in data["files"] if Path(f["filename"]).resolve() == source.resolve()]
     branches = {}
     for b in record["branches"]:
         if b[0] <= last_line:
             key = tuple(b[:4])
             previous = branches.get(key, (False, False))
             branches[key] = (previous[0] or b[4] > 0, previous[1] or b[5] > 0)
+    return lines, branches
+
+
+def report(name, lines, branches):
     for line, covered in lines.items():
         if not covered:
             print(f"Uncovered {name} line: {line}")
@@ -137,5 +142,55 @@ with tempfile.TemporaryDirectory(prefix="scenario-coverage-") as scratch:
     llvm = Path(run(["rustc", TOOLCHAIN, "--print", "sysroot"]).strip()) / "lib" / "rustlib" / host / "bin"
     profile = w / "scenario.profdata"
     run([llvm / "llvm-profdata", "merge", "-sparse", *sorted(w.glob("scenario-*.profraw")), "-o", profile])
-    report(llvm, "runtime", tests + [helper], SOURCE, profile, cutoff - 1)
-    report(llvm, "build compiler", [builder], BUILD, profile, len(BUILD.read_text().splitlines()))
+    production = coverage(llvm, tests + [helper], SOURCE, profile, cutoff - 1)
+    report("shipped manifest runtime", *production)
+    report("build compiler", *coverage(llvm, [builder], BUILD, profile,
+                                      len(BUILD.read_text().splitlines())))
+
+    # A validated manifest with delayed input covers the earlier comparison's
+    # false outcome. This compiles identical library source into a separate
+    # instrumented binary; the shipped replay scenario is never modified.
+    delayed = actual.replace("input 0 120 -1", "input 10 120 -1")
+    assert delayed != actual
+    manifest.write_text(delayed)
+    runtime_env = dict(compiler_env, LLVM_PROFILE_FILE=str(w / "delayed-%p-%m.profraw"))
+    run([builder], cwd=cwd, env=runtime_env)
+    generated = (out / "scenario.rs").read_text()
+    assert "(10, 120, -1)" in generated
+    # Keep the original workspace lock, source, and dependency versions. The
+    # scratch workspace copies only its manifests and references the original source.
+    for name in ("Cargo.toml", "Cargo.lock"):
+        shutil.copyfile(ROOT / name, fixture / name)
+    for name in ("clients", "vendor"):
+        (fixture / name).symlink_to(ROOT / name, target_is_directory=True)
+    for name in ("pong-benchmark", "pong-core", "pong-wasm"):
+        (fixture / "crates" / name).symlink_to(ROOT / "crates" / name,
+                                                target_is_directory=True)
+    for name in ("Cargo.toml", "build.rs"):
+        shutil.copyfile(CRATE / name, cwd / name)
+    (cwd / "src").symlink_to(SOURCE.parent, target_is_directory=True)
+    examples = cwd / "examples"
+    examples.mkdir()
+    shutil.copyfile(Path(__file__).with_name("late_input.rs"), examples / "coverage_late_input.rs")
+    runtime_env.pop("OUT_DIR")
+    late_build = run(cmd + ["build", *base, "--example", "coverage_late_input"],
+                     cwd=fixture, env=runtime_env)
+    late_test, = [r["executable"] for r in map(json.loads, late_build.splitlines())
+                  if r.get("reason") == "compiler-artifact" and r.get("executable")
+                  and r["target"]["name"] == "coverage_late_input"]
+    print(run([late_test], env=runtime_env), end="")
+    late_profile = w / "delayed.profdata"
+    run([llvm / "llvm-profdata", "merge", "-sparse", *sorted(w.glob("delayed-*.profraw")),
+         "-o", late_profile])
+    alternate = coverage(llvm, [late_test], cwd / "src/lib.rs", late_profile, cutoff - 1)
+    lines, branches = production
+    added_lines, added_branches = alternate
+    if added_lines.keys() - lines.keys() or added_branches.keys() - branches.keys():
+        raise RuntimeError("Delayed input fixture has a different authored counter inventory")
+    merged = ({line: covered or added_lines.get(line, False) for line, covered in lines.items()},
+              {key: tuple(a or b for a, b in zip(hits, added_branches.get(key, (False, False)), strict=True))
+               for key, hits in branches.items()})
+    report("union runtime", *merged)
+    uncovered = [n for n, hit in merged[0].items() if not hit]
+    if len(uncovered) == 1 and 'unreachable!("build-time validated action")' in layout[uncovered[0] - 1]:
+        print("The sole uncovered runtime line rejects unknown actions already rejected by the build-time manifest compiler.")
