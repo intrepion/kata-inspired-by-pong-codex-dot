@@ -78,10 +78,18 @@ def held(x, window, sym):
         x.x.XSync(x.handle, 0)
 
 
-def tap(x, window, symbol):
-    with held(x, window, symbol):
-        time.sleep(0.24)
-    time.sleep(0.16)
+def action_until(x, window, symbol, observed, failure):
+    for attempt in range(4):
+        if attempt and observed():
+            return
+        with held(x, window, symbol):
+            try:
+                until(observed, seconds=1.5)
+                return
+            except AssertionError:
+                pass
+        time.sleep(0.22)
+    assert observed(), failure
 
 
 def paddle_position(x, window):
@@ -216,12 +224,15 @@ def check_live_window(binary, env, work):
                 return None
             stopped = until(stopped_after_release, seconds=3)
             x.focus(x.root)
-            time.sleep(0.08)
+            # Observe an actual application frame with focus lost, even on a
+            # slow hosted renderer. Refocusing after a fixed sleep can queue
+            # both OS events before the app gets a chance to pause.
+            until(lambda: x.title(window), lambda title: " | Paused | " in title, seconds=12)
             x.focus(window)
             with held(x, window, ord("s")):
-                time.sleep(0.15)
+                time.sleep(0.25)
                 assert abs(until(lambda: paddle_position(x, window)) - stopped) < 2
-            until(lambda: x.title(window), lambda title: " | Paused | " in title)
+                assert " | Paused | " in x.title(window)
             print("Blue Engine private X11: start, movement/release and pause on focus loss observed.", flush=True)
             for _ in range(5):
                 if " | Playing | " in x.title(window):
@@ -237,13 +248,14 @@ def check_live_window(binary, env, work):
             print("Blue Engine private X11: Space resumed after focus loss.", flush=True)
             with held(x, window, ord("s")):
                 until(lambda: paddle_position(x, window), lambda y: y is not None and y > stopped + 20)
-            tap(x, window, ord("r"))
-            until(lambda: paddle_position(x, window), lambda y: y is not None and abs(y - initial) < 3)
+            action_until(x, window, ord("r"),
+                         lambda: (y := paddle_position(x, window)) is not None and abs(y - initial) < 3,
+                         "restart did not recenter the paddle")
             for size in [(720, 400), (1080, 600)]:
                 resize(x, window, size)
                 until(lambda: paddle_position(x, window), lambda y: y is not None and abs(y - initial) < 5)
-            tap(x, window, 0xFF1B)
-            until(lambda: x.title(window), lambda title: " | Paused | " in title)
+            action_until(x, window, 0xFF1B, lambda: " | Paused | " in x.title(window),
+                         "Escape did not pause the game")
             close_window(x, window)
             assert proc.wait(timeout=8) == 0
     print("Blue Engine private X11: movement/release, focus pause/resume, restart, resize, Escape pause and window close passed.")

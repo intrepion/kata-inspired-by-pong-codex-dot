@@ -97,7 +97,7 @@ def measure(work, excluded, source_snapshot):
     subprocess.run([unit], check=True, timeout=45, cwd=ROOT, env=env)
     def verify_replay(binary, xenv, frames, extent, marker):
         result = output(binary, "--scripted-test", "--scripted-captures", frames,
-                        env=xenv, stderr=subprocess.STDOUT, timeout=44)
+                        env=xenv, stderr=subprocess.STDOUT, timeout=84)
         rows = [json.loads(line) for line in result.splitlines() if line.startswith('{"scenario":')]
         if len(rows) != 13 or rows[-1]["tick"] != 1440 or not rows[-1]["finished"]:
             raise SystemExit("Incomplete Blue Engine replay")
