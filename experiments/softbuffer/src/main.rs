@@ -620,3 +620,111 @@ mod quick_tap_guard_tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod renderer_adapter_tests {
+    use super::*;
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    #[test]
+    #[ignore = "requires an authenticated private X11 test display"]
+    fn frontend_draws_and_restores_after_its_own_focus_callbacks() {
+        #[derive(Default)]
+        struct Check {
+            frontend: Frontend,
+            passed: bool,
+        }
+        impl ApplicationHandler for Check {
+            fn resumed(&mut self, el: &ActiveEventLoop) {
+                let f = &mut self.frontend;
+                f.benchmarking = true;
+                f.resumed(el);
+                f.resumed(el);
+                let id = f.window.as_ref().unwrap().id();
+                assert!(f.benchmark.is_some());
+                f.last = Some(Instant::now() - std::time::Duration::from_millis(25));
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                assert!(f.bench_scenario.tick() > 0);
+                let mut fixture = pong_low_level_common::Game::new(pong_scenario::SEED);
+                while !f.bench_scenario.finished() {
+                    f.bench_scenario.advance(&mut fixture);
+                }
+                f.last = Some(Instant::now() - std::time::Duration::from_millis(25));
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                assert!(!f.bench_scenario.finished());
+                let benchmark_state = f.app.game.state;
+                f.window_event(el, id, WindowEvent::Focused(false));
+                assert_eq!(f.app.game.state, benchmark_state);
+                f.benchmark = None;
+                f.benchmarking = false;
+                f.app.restart();
+                f.window_event(el, id, WindowEvent::Focused(true));
+                assert!(f.focused);
+                let before = f.app.game.player;
+                f.handle_focused_key(true, KeyCode::KeyW, true, false);
+                f.last = Some(Instant::now() - std::time::Duration::from_millis(25));
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                assert_eq!(f.app.game.player, before, "restart discards the first elapsed interval");
+                f.last = Some(Instant::now() - std::time::Duration::from_millis(25));
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                assert!(f.app.game.player < before);
+                f.handle_focused_key(true, KeyCode::KeyW, false, false);
+                let stopped = f.app.game.player;
+                f.last = Some(Instant::now() - std::time::Duration::from_millis(25));
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                assert_eq!(f.app.game.player, stopped);
+                f.handle_focused_key(true, KeyCode::ArrowDown, true, false);
+                f.last = Some(Instant::now() - std::time::Duration::from_millis(25));
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                assert!(f.app.game.player > stopped);
+                f.handle_focused_key(true, KeyCode::ArrowDown, false, false);
+                f.window_event(el, id, WindowEvent::Focused(false));
+                assert!(!f.focused);
+                assert_eq!(f.app.game.state, pong_low_level_common::State::Paused);
+                f.handle_focused_key(f.focused, KeyCode::Space, true, false);
+                assert_eq!(f.app.game.state, pong_low_level_common::State::Paused);
+                f.window_event(el, id, WindowEvent::Focused(true));
+                f.handle_focused_key(f.focused, KeyCode::Space, true, false);
+                assert_eq!(f.app.game.state, pong_low_level_common::State::Playing);
+                f.app.game.state = pong_low_level_common::State::Over;
+                f.handle_focused_key(true, KeyCode::KeyR, false, false);
+                f.handle_focused_key(true, KeyCode::KeyR, true, true);
+                assert_eq!(f.app.game.state, pong_low_level_common::State::Over);
+                f.window_event(el, id, WindowEvent::RedrawRequested);
+                f.handle_focused_key(true, KeyCode::KeyR, true, false);
+                assert_eq!(f.app.game.state, pong_low_level_common::State::Playing);
+                f.about_to_wait(el);
+                self.passed = true;
+                f.window_event(el, id, WindowEvent::CloseRequested);
+            }
+
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+        let mut check = Check::default();
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        builder.build().unwrap().run_app(&mut check).unwrap();
+        assert!(check.passed);
+    }
+}
+
+#[cfg(test)]
+mod unknown_movement_key_tests {
+    use super::*;
+
+    #[test]
+    fn a_nonmovement_key_cannot_replace_a_queued_movement_tap() {
+        let mut f = Frontend::default();
+        f.app.game.start();
+        let initial = f.app.game.player;
+        f.movement_key(KeyCode::ArrowUp, true);
+        f.movement_key(KeyCode::ArrowUp, false);
+        f.movement_key(KeyCode::Escape, true);
+        f.movement_key(KeyCode::Escape, false);
+        f.tick_live(pong_scenario::STEP);
+        let moved = f.app.game.player;
+        assert!(moved < initial);
+        f.tick_live(pong_scenario::STEP);
+        assert_eq!(f.app.game.player, moved);
+    }
+}
