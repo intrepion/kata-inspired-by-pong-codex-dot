@@ -742,3 +742,70 @@ mod quick_tap_tests {
         assert!(lost.is_empty(), "{lost:?}");
     }
 }
+
+#[cfg(test)]
+mod frame_and_queue_edges {
+    use super::*;
+
+    #[test]
+    fn action_keys_do_not_fill_the_movement_press_queue() {
+        let mut queued = [false; 4];
+        record_movement_press(KeyboardKey::KEY_W as u32, &mut queued);
+        for key in [
+            KeyboardKey::KEY_SPACE,
+            KeyboardKey::KEY_R,
+            KeyboardKey::KEY_ESCAPE,
+        ] {
+            record_movement_press(key as u32, &mut queued);
+            assert_eq!(queued, [false, true, false, false]);
+        }
+    }
+
+    #[test]
+    fn invalid_elapsed_time_neither_steps_nor_replaces_the_fractional_remainder() {
+        let mut game = Game::new(42);
+        game.start();
+        let mut accumulator = 1. / 300.;
+        for elapsed in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            step_live_frame(
+                &mut game,
+                &mut accumulator,
+                State::Playing,
+                false,
+                elapsed,
+                || panic!("invalid elapsed time must not sample input"),
+            );
+            assert_eq!(accumulator, 1. / 300.);
+            assert_eq!(game.state, State::Playing);
+        }
+    }
+
+    #[test]
+    fn winning_point_stops_catch_up_and_discards_the_remaining_time() {
+        let mut game = Game::new(42);
+        game.start();
+        game.scores = [6, 2];
+        game.serve = 0.;
+        game.ball.x = W + BALL - 1.;
+        game.ball.y = H / 2.;
+        game.ball.vx = 350.;
+        game.ball.vy = 0.;
+        let mut samples = 0;
+        let mut accumulator = 0.;
+        step_live_frame(
+            &mut game,
+            &mut accumulator,
+            State::Playing,
+            false,
+            0.1,
+            || {
+                samples += 1;
+                0.
+            },
+        );
+        assert_eq!(game.scores, [7, 2]);
+        assert_eq!(game.state, State::Over);
+        assert_eq!(samples, 1);
+        assert_eq!(accumulator, 0.);
+    }
+}

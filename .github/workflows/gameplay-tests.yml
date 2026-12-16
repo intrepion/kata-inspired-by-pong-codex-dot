@@ -16,13 +16,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
       - run: npm ci
       - run: npm test
-      - name: Report original TypeScript Canvas coverage
+      - name: Select optional coverage reports
+        id: report_scope
         if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          python3 -B tests/coverage-raylib/test_report_scope.py
+          python3 -B scripts/select-pong-coverage.py "$GITHUB_OUTPUT"
+      - name: Report original TypeScript Canvas coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.canvas != 'false'
         continue-on-error: true
         timeout-minutes: 5
         run: |
@@ -30,21 +38,21 @@ jobs:
           node tests/coverage-ts-canvas/node_modules/playwright/cli.js install --with-deps --only-shell chromium
           npm run --prefix tests/coverage-ts-canvas report
       - name: Report shared Pong simulation coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.core != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-pong-core/report.py
       - name: Report shared Pong scenario coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.scenario != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-pong-scenario/report.py
       - name: Report Rust WebAssembly bridge coverage and ABI
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.wasm != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -56,7 +64,7 @@ jobs:
           CARGO_TARGET_DIR="$target" cargo +stable build --locked --release --target wasm32-unknown-unknown -p pong-wasm
           node tests/coverage-pong-wasm/abi.mjs "$target/wasm32-unknown-unknown/release/pong_wasm.wasm"
       - name: Report WebAssembly browser adapter coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.wasm_browser != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -68,7 +76,7 @@ jobs:
           CARGO_TARGET_DIR="$target" cargo +stable build --locked --release --target wasm32-unknown-unknown -p pong-wasm
           node tests/coverage-wasm-browser/report.cjs "$target/wasm32-unknown-unknown/release/pong_wasm.wasm"
       - name: Report shared web controller coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.web_controller != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -80,7 +88,7 @@ jobs:
           CARGO_TARGET_DIR="$target" cargo +stable check --manifest-path experiments/web-ui-common/Cargo.toml --locked --target wasm32-unknown-unknown
           printf 'Pong web controller wasm32 typecheck passed.\n'
       - name: Report Leptos WebAssembly browser checks
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.leptos != 'false'
         continue-on-error: true
         timeout-minutes: 5
         run: |
@@ -100,28 +108,28 @@ jobs:
           RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$tool/target" WASM_BINDGEN="$tool/$asset/wasm-bindgen" bash tests/coverage-leptos/build-cleanup.sh "$tool/cleanup"
           node tests/coverage-leptos/browser.cjs experiments/leptos/dist "$tool/cleanup"
       - name: Report shared low-level Pong coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.low_level != 'false'
         continue-on-error: true
         timeout-minutes: 3
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-low-level/report.py
       - name: Report Ratatui terminal coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.ratatui != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-ratatui/report.py
       - name: Report Pong timing sampler coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.timer != 'false'
         continue-on-error: true
         timeout-minutes: 3
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 tests/coverage-benchmark/report.py
       - name: Report Softbuffer Linux window coverage
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.softbuffer_linux != 'false'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -134,3 +142,12 @@ jobs:
           fi
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 -B tests/coverage-softbuffer/report.py
+      - name: Report Raylib Linux window coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.raylib != 'false'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libclang-dev libgl1-mesa-dev libgl1-mesa-dri libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxext-dev xvfb xauth libxtst6
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 -B tests/coverage-raylib/report.py
