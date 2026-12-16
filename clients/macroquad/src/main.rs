@@ -521,3 +521,40 @@ mod quick_tap_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod checked_frontend_contracts {
+    use super::*;
+
+    #[test]
+    fn tied_final_score_does_not_name_a_winner_and_restarts() {
+        let mut game = Game::new(17);
+        game.state = State::Over;
+        game.scores = [10, 10];
+        assert_eq!(status_message(&game), Some("Match over - Enter to restart"));
+        let mut movement = MovementGate::default();
+        apply_frame_actions(&mut game, &mut movement, false, [true, false, false, false, false]);
+        assert_eq!(game.state, State::Playing);
+        assert_eq!(game.scores, [0, 0]);
+    }
+
+    #[test]
+    fn escape_pauses_and_drops_accumulated_movement() {
+        let mut game = Game::new(17);
+        game.start();
+        let mut gate = MovementGate {
+            was_playing: true,
+            held: [true, false],
+            pending: [true, false],
+            ..Default::default()
+        };
+        let mut accumulated = 0.005;
+        let elapsed = apply_timed_actions(
+            &mut game, &mut gate, false, [false, false, false, true, false],
+            &mut accumulated, 0.01,
+        );
+        gate.finish_frame(game.state);
+        assert_eq!(game.state, State::Paused);
+        assert_eq!((elapsed, accumulated, gate.step_axis()), (0., 0., 0.));
+    }
+}
