@@ -18,3 +18,6 @@ capture-headless = ["blue_engine/headless"]
 [patch.crates-io]
 objc2-foundation = { path = "../../vendor/objc2-foundation-0.2.2" }
 blue_engine_core = { path = "../../vendor/blue_engine_core-0.10.0" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pong_blue_coverage_fixture)"] }

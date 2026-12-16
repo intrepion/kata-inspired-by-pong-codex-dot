@@ -22,3 +22,30 @@ Implementation based on official registry sources for Blue Engine 0.10.0: `Engin
 ## Omarchy ARM64 checkpoint
 
 Full build and short native host launch smoke test passed on 2026-11-11. This is not interactive gameplay verification: Computer Use exposed no native surfaces on that device. Sources were tested in a separate validation folder; no checkout overwrite or publication.
+
+## Authored coverage
+
+The Linux report counts this frontend's authored code across the windowed and
+`capture-headless` builds. It runs the software Vulkan replays, checks native
+controls in an isolated X11 window, and exercises missing-display startup,
+rectangle bounds, the winning draw, and the offscreen pixel format guards.
+The RGBA fixture rearranges actual completed BGRA readback bytes and compares
+the resulting PNGs; it does not claim an Android or native RGBA GPU run. The
+coverage-only fixture is disabled in ordinary builds and not included in the
+authored denominator, like the unit tests. No native renderer on Windows or macOS
+is claimed by this report.
+
+Remaining compiler-reported outcomes that cannot occur in the current code:
+
+- `MovementGate::sample_live`: accepting a fresh press reaches the second
+  suppression check only if that key was not blocked. On that path, the
+  active Playing frame has no transition; `axis` can clear suppression or
+  retain an already blocked held key, but cannot newly block this key.
+- Window presence and nonzero width/height inside the render callback: Blue
+  Engine invokes the callback only inside its present-window branch, and only
+  when `pre_render` supplies a frame. `pre_render` returns no frame for either
+  zero dimension, and nothing before these frontend checks removes or resizes
+  the window.
+- The callback cannot observe `benchmark_done` as true: setting it requests
+  engine close in the same callback, and the backend checks that request and
+  exits before invoking any subsequent redraw callback.
