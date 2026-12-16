@@ -179,3 +179,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 libxtst6 libxi6 libx11-6
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-macroquad/report.py
+      - name: Report Piston Linux OpenGL coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.piston != 'false'
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libegl1 libegl-mesa0 libgl1 libglx-mesa0 libgl1-mesa-dri libxtst6 libxkbcommon-x11-0
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-piston/report.py
