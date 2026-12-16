@@ -481,6 +481,63 @@ mod tests {
         assert_eq!(a.cpu, b.cpu);
     }
     #[test]
+    fn pause_methods_are_idempotent_at_ready_and_switch_during_play() {
+        let mut g = Game::new(42);
+        g.pause();
+        g.toggle_pause();
+        assert_eq!(g.state, State::Ready);
+        g.start();
+        g.toggle_pause();
+        assert_eq!(g.state, State::Paused);
+        let before = g.ball.x;
+        g.step(0.033, 1.);
+        assert_eq!(g.ball.x, before);
+        g.pause();
+        assert_eq!(g.state, State::Paused);
+        g.toggle_pause();
+        assert_eq!(g.state, State::Playing);
+    }
+
+    #[test]
+    fn nonfinite_input_does_not_consume_serve_or_poison_positions() {
+        for input in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut g = game();
+            let before = (g.player, g.cpu, g.ball.x, g.ball.y, g.serve);
+            g.step(0.033, input);
+            assert_eq!((g.player, g.cpu, g.ball.x, g.ball.y, g.serve), before);
+        }
+    }
+
+    #[test]
+    fn a_stationary_ball_at_either_paddle_face_is_not_a_crossing() {
+        for face in [52., W - 52.] {
+            let mut g = game();
+            g.serve = 0.;
+            g.ball = Ball { x: face, y: H / 2., vx: 0., vy: 0. };
+            g.step(0.033, 0.);
+            assert_eq!((g.ball.x, g.ball.y, g.ball.vx, g.ball.vy), (face, H / 2., 0., 0.));
+            assert_eq!(g.scores, [0, 0]);
+        }
+    }
+
+    #[test]
+    fn bottom_wall_bounces_before_and_after_contact_remain_in_bounds() {
+        // In the first case the ball reaches the bottom wall before the
+        // paddle face. In the second, its outgoing deflection reaches it.
+        for (x, y, down) in [(60., 486., 400.), (53., 488., 123.)] {
+            let mut g = game();
+            g.serve = 0.;
+            g.player = H - PADDLE_H / 2.;
+            g.ball = Ball { x, y, vx: -400., vy: down };
+            g.step(0.033, 0.);
+            assert!(g.ball.x > 52. && g.ball.vx > 0.);
+            assert!(g.ball.vy < 0., "ball reflects up after hitting the bottom wall");
+            assert!((BALL..=H-BALL).contains(&g.ball.y));
+            assert_eq!(g.scores, [0, 0]);
+        }
+    }
+
+    #[test]
     fn invalid_time_ignored() {
         let mut g = game();
         let x = g.ball.x;
