@@ -105,3 +105,24 @@ fn repeated_update_callbacks_hold_pending_frame_until_renderer_consumes_it() {
     demo.advance(&mut game, 0.1);
     assert!(demo.tick() > 120);
 }
+
+#[test]
+fn replay_without_capture_directory_does_not_wait_or_offer_a_frame_path() {
+    use pong_scenario::{Demo, CAPTURE_TICKS};
+    let mut demo = Demo::new(None);
+    let mut game = Game::new(SEED);
+    assert!(!demo.captures_enabled());
+    for checkpoint in CAPTURE_TICKS {
+        while demo.tick() < checkpoint {
+            demo.advance(&mut game, STEP_FOR_TEST);
+        }
+        assert!(demo.capture_path().is_none());
+    }
+    assert!(demo.finished());
+    let ball = game.ball;
+    demo.advance(&mut game, 0.1);
+    assert_eq!(demo.tick(), END_TICK);
+    assert_eq!((game.ball.x, game.ball.y), (ball.x, ball.y));
+}
+
+const STEP_FOR_TEST: f32 = pong_scenario::STEP;
