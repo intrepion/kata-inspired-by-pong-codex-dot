@@ -110,6 +110,8 @@ impl Renderer {
         #[cfg(not(target_os = "macos"))]
         let mut extensions = ash_window::enumerate_required_extensions(display)?.to_vec();
         let supported = entry.enumerate_instance_extension_properties(None)?;
+        #[cfg(all(target_os = "linux", test))]
+        let supported = private_vulkan_contract::instance_extensions(supported);
         let portability = supported.iter().any(|e| {
             CStr::from_ptr(e.extension_name.as_ptr()) == ash::khr::portability_enumeration::NAME
         });
@@ -187,6 +189,8 @@ impl Renderer {
                     && surface_api.get_physical_device_surface_support(p, index as u32, surface)?
                 {
                     let ext = instance.enumerate_device_extension_properties(p)?;
+                    #[cfg(all(target_os = "linux", test))]
+                    let ext = private_vulkan_contract::surface_extensions(ext);
                     if ext.iter().any(|e| {
                         CStr::from_ptr(e.extension_name.as_ptr()) == ash::khr::swapchain::NAME
                     }) {
@@ -333,9 +337,13 @@ impl Renderer {
             .find(|f| f.format == vk::Format::B8G8R8A8_UNORM)
             .or(formats.first())
             .ok_or("No Vulkan surface formats")?;
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::surface_format(&mut format, &formats);
         if format.format == vk::Format::UNDEFINED {
             format.format = vk::Format::B8G8R8A8_UNORM;
         }
+        #[cfg(all(target_os = "linux", test))]
+        let caps = private_vulkan_contract::swapchain_limits(caps, width, height);
         self.extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
         } else {
@@ -458,6 +466,8 @@ impl Renderer {
                 None,
             )?;
             let requirements = self.device.get_buffer_memory_requirements(self.readback);
+            #[cfg(all(target_os = "linux", test))]
+            let requirements = private_vulkan_contract::capture_memory(requirements);
             let properties = self
                 .instance
                 .get_physical_device_memory_properties(self.physical);
@@ -822,6 +832,7 @@ mod private_vulkan_contract {
 
     thread_local! {
         static HIDE_SURFACE_FORMATS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static HIDE_MEMORY_TYPES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static HIDE_TRANSFER_SRC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
@@ -841,6 +852,14 @@ mod private_vulkan_contract {
         caps
     }
 
+    pub(super) fn capture_memory(mut requirements: vk::MemoryRequirements) -> vk::MemoryRequirements {
+        if HIDE_MEMORY_TYPES.replace(false) {
+            assert_ne!(requirements.memory_type_bits, 0);
+            requirements.memory_type_bits = 0;
+        }
+        requirements
+    }
+
     #[test]
     #[ignore = "run only on the isolated X11 display with software Vulkan"]
     #[allow(deprecated)]
@@ -858,17 +877,25 @@ mod private_vulkan_contract {
         let size = window.inner_size();
         let app = App::default();
         let mut renderer = unsafe { Renderer::new(window, true) }.unwrap();
-        for (no_formats, error) in [
-            (true, "No Vulkan surface formats"),
-            (false, "Surface cannot copy app-owned swapchain images; scripted capture unsupported"),
+        for (case, error) in [
+            (0, "No Vulkan surface formats"),
+            (1, "Surface cannot copy app-owned swapchain images; scripted capture unsupported"),
+            (2, "No host-visible coherent capture memory"),
         ] {
-            HIDE_SURFACE_FORMATS.set(no_formats);
-            HIDE_TRANSFER_SRC.set(!no_formats);
+            HIDE_SURFACE_FORMATS.set(case == 0);
+            HIDE_TRANSFER_SRC.set(case == 1);
+            HIDE_MEMORY_TYPES.set(case == 2);
             let result = unsafe { renderer.resize(size.width, size.height) };
             assert_eq!(result.unwrap_err().to_string(), error);
-            assert_eq!(renderer.swap, vk::SwapchainKHR::null());
-            let unavailable = unsafe { renderer.draw(&app, &mut None) }.unwrap();
-            assert!(!unavailable.presented);
+            if case == 2 {
+                // Buffer creation happened, but no invalid allocation or bind took place.
+                assert_ne!(renderer.readback, vk::Buffer::null());
+                assert_eq!(renderer.readback_memory, vk::DeviceMemory::null());
+            } else {
+                assert_eq!(renderer.swap, vk::SwapchainKHR::null());
+                let unavailable = unsafe { renderer.draw(&app, &mut None) }.unwrap();
+                assert!(!unavailable.presented);
+            }
             unsafe { renderer.resize(size.width, size.height) }.unwrap();
             assert!(unsafe { renderer.draw(&app, &mut None) }.unwrap().presented);
         }
@@ -1150,6 +1177,122 @@ mod private_vulkan_contract {
             assert!(f.benchmark.is_none(), "unpresented frames must not start the sampler");
             f.window_event(active, id, WindowEvent::RedrawRequested);
             assert!(f.benchmark.is_some());
+            active.exit();
+        });
+    }
+
+    thread_local! {
+        static HIDE_PORTABILITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static HIDE_SWAPCHAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static USE_FALLBACK_LIMITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn has_extension(extension: &vk::ExtensionProperties, name: &CStr) -> bool {
+        extension.extension_name_as_c_str().is_ok_and(|value| value == name)
+    }
+
+    pub(super) fn instance_extensions(mut extensions: Vec<vk::ExtensionProperties>) -> Vec<vk::ExtensionProperties> {
+        if HIDE_PORTABILITY.get() {
+            extensions.retain(|extension| !has_extension(extension, ash::khr::portability_enumeration::NAME));
+        }
+        extensions
+    }
+
+    pub(super) fn surface_extensions(mut extensions: Vec<vk::ExtensionProperties>) -> Vec<vk::ExtensionProperties> {
+        if HIDE_SWAPCHAIN.get() {
+            extensions.retain(|extension| !has_extension(extension, ash::khr::swapchain::NAME));
+        }
+        extensions
+    }
+
+    pub(super) fn surface_format(
+        format: &mut vk::SurfaceFormatKHR, formats: &[vk::SurfaceFormatKHR],
+    ) {
+        if USE_FALLBACK_LIMITS.get() {
+            // The fixture's replacement must resolve back to a pair the real surface advertised.
+            assert!(formats.iter().any(|candidate|
+                candidate.format == vk::Format::B8G8R8A8_UNORM &&
+                candidate.color_space == format.color_space));
+            format.format = vk::Format::UNDEFINED;
+        }
+    }
+
+    pub(super) fn swapchain_limits(
+        mut caps: vk::SurfaceCapabilitiesKHR, width: u32, height: u32,
+    ) -> vk::SurfaceCapabilitiesKHR {
+        if USE_FALLBACK_LIMITS.replace(false) {
+            assert_eq!((width, height), (caps.current_extent.width, caps.current_extent.height));
+            assert!((caps.min_image_extent.width..=caps.max_image_extent.width).contains(&width));
+            assert!((caps.min_image_extent.height..=caps.max_image_extent.height).contains(&height));
+            assert!(caps.max_image_count == 0 || caps.min_image_count <= caps.max_image_count);
+            // Exercise fallback selection, but the driver still receives its actual extent
+            // and an actually supported image count.
+            caps.current_extent.width = u32::MAX;
+            caps.max_image_count = caps.min_image_count;
+        }
+        caps
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn selects_compatible_queue_and_supported_swapchain_fallbacks() {
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Rc::new(event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Ash private fallback selection")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        HIDE_PORTABILITY.set(true);
+        HIDE_SWAPCHAIN.set(true);
+        let error = match unsafe { Renderer::new(window.clone(), false) } {
+            Ok(_) => panic!("must reject a queue when swapchain support was hidden"),
+            Err(error) => error,
+        };
+        assert_eq!(error.to_string(), "No Vulkan graphics/present queue with swapchain support");
+        HIDE_SWAPCHAIN.set(false);
+        let mut renderer = unsafe { Renderer::new(window.clone(), false) }.unwrap();
+        HIDE_PORTABILITY.set(false);
+        let size = window.inner_size();
+        USE_FALLBACK_LIMITS.set(true);
+        unsafe { renderer.resize(size.width, size.height) }.unwrap();
+        assert!(!USE_FALLBACK_LIMITS.get());
+        assert_eq!(renderer.format, vk::Format::B8G8R8A8_UNORM);
+        assert_eq!((renderer.extent.width, renderer.extent.height), (size.width, size.height));
+        assert!(unsafe { renderer.draw(&App::default(), &mut None) }.unwrap().presented);
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn zero_area_edges_do_not_leave_a_phantom_ball() {
+        run_owned(true, |f, active, _| {
+            let dir = std::env::current_dir().unwrap().join("ash-clipped-frames");
+            std::fs::create_dir(&dir).unwrap();
+            f.app.game.start(); // Ready overlays the center, hiding the control frame.
+            let game = &mut f.app.game;
+            let centered = (game.ball.x, game.ball.y);
+            let renderer = f.renderer.as_mut().unwrap();
+            // A ball exactly at the left exit has no horizontal pixels. Also prove
+            // the renderer handles a defensive out-of-view vertical snapshot.
+            assert_eq!(renderer.extent.width * 5, renderer.extent.height * 9);
+            let frames = [(-pong_low_level_common::BALL, centered.1), (centered.0, -pong_low_level_common::BALL), centered]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (x, y))| {
+                    f.app.game.ball.x = x;
+                    f.app.game.ball.y = y;
+                    let path = dir.join(format!("frame-{i}.png"));
+                    let mut capture = Some(path.clone());
+                    assert!(unsafe { renderer.draw(&f.app, &mut capture) }.unwrap().presented);
+                    assert!(capture.is_none());
+                    std::fs::read(path).unwrap()
+                }).collect::<Vec<_>>();
+            assert!(frames[0] == frames[1], "clipping should produce the same ball-free court");
+            assert!(frames[0] != frames[2], "a visible ball should change the frame");
             active.exit();
         });
     }

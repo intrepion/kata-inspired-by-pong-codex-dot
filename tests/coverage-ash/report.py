@@ -30,14 +30,19 @@ def authored_test_lines():
         if len(modules) != source.count("#[cfg(test)]") + source.count("#[cfg(all(test,"):
             raise SystemExit(f"Unexpected inline test module: {path.name}")
         seams = list(re.finditer(
-            r'^        #\[cfg\(all\(target_os = "linux", test\)\)\]\n'
-            r'        (?:private_vulkan_contract::fail_after\(private_vulkan_contract::InitStage::[A-Za-z]+\)\?'
+            r'^ +#\[cfg\(all\(target_os = "linux", test\)\)\]\n'
+            r' +(?:private_vulkan_contract::fail_after\(private_vulkan_contract::InitStage::[A-Za-z]+\)\?'
             r'|let formats = private_vulkan_contract::surface_formats\(formats\)'
             r'|let caps = private_vulkan_contract::capture_caps\(caps\)'
             r'|let acquire = \|\| private_vulkan_contract::acquire_result\(acquire\)'
-            r'|let presentation = private_vulkan_contract::present_result\(presentation\));$',
+            r'|let presentation = private_vulkan_contract::present_result\(presentation\)'
+            r'|let supported = private_vulkan_contract::instance_extensions\(supported\)'
+            r'|let ext = private_vulkan_contract::surface_extensions\(ext\)'
+            r'|private_vulkan_contract::surface_format\(&mut format, &formats\)'
+            r'|let caps = private_vulkan_contract::swapchain_limits\(caps, width, height\)'
+            r'|let requirements = private_vulkan_contract::capture_memory\(requirements\));$',
             source, re.M))
-        if len(seams) != (10 if path.name == "renderer.rs" else 0) or len(seams) != source.count(
+        if len(seams) != (15 if path.name == "renderer.rs" else 0) or len(seams) != source.count(
                 '#[cfg(all(target_os = "linux", test))]'):
             raise SystemExit(f"Unexpected test-only failure fixtures: {path.name}")
         excluded[path] = {
@@ -118,7 +123,7 @@ def measure(work, excluded, source_snapshot):
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::surface_rejection_does_not_leave_a_stale_swapchain_or_block_recovery"],
                        cwd=work, env=renderer_env, timeout=20, check=True)
-        print("Ash rejected missing surface formats and capture support, then recovered a usable swapchain.")
+        print("Ash rejected missing surface formats, capture support, and capture memory, then recovered.")
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::frame_status_requests_rebuild_or_propagates_error"],
                        cwd=work, env=renderer_env, timeout=25, check=True)
@@ -133,6 +138,14 @@ def measure(work, excluded, source_snapshot):
             subprocess.run([unit, "--ignored", "--exact", f"renderer::private_vulkan_contract::{test}"],
                            cwd=work, env=renderer_env, timeout=20, check=True)
         print("Ash retried the final replay frame and skipped benchmark sampling on an unpresented frame.")
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::selects_compatible_queue_and_supported_swapchain_fallbacks"],
+                       cwd=work, env=renderer_env, timeout=20, check=True)
+        print("Ash rejected a queue without swapchain support and presented with valid fallback capabilities.")
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::zero_area_edges_do_not_leave_a_phantom_ball"],
+                       cwd=work, env=renderer_env, timeout=20, check=True)
+        print("Ash readback confirmed zero-area rectangles leave no phantom ball.")
         live_controls(live, xenv, work)
         invalid = work / "no-vulkan-driver.json"
         invalid.write_text('{"file_format_version":"1.0.0","ICD":{"library_path":"./unavailable.so","api_version":"1.0.0"}}')
