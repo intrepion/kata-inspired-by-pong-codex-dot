@@ -25,7 +25,7 @@ module.exports = async function verifyCanvas(repo, gameScript, {instrumented}) {
             chromiumSandbox: process.env.GITHUB_ACTIONS !== "true",
         });
         const origin = "http://127.0.0.1:" + server.address().port;
-        const page = await browser.newPage();
+        const page = await browser.newPage({viewport:{width:540,height:960}});
         const errors = [];
         page.on("pageerror",error=>errors.push(error.message));
         await page.route("**/*",route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
@@ -42,6 +42,8 @@ module.exports = async function verifyCanvas(repo, gameScript, {instrumented}) {
             return -1;
         });
         assert.equal(await status(),"Ready to play");
+        await page.locator("#pause").evaluate(button=>button.dispatchEvent(new Event("click")));
+        assert.equal(await status(),"Ready to play","even a dispatched disabled pause action leaves Ready unchanged");
         await click("#start");
         await page.clock.runFor(35);
         assert.equal(await status(),"Next serve");
@@ -71,7 +73,10 @@ module.exports = async function verifyCanvas(repo, gameScript, {instrumented}) {
         await page.clock.runFor(100);
         await page.keyboard.up("s");
         assert.ok(await paddleTop()>moved,"fresh movement works after focus returns");
-        await page.locator("#up").focus();
+        const up=page.locator("#up");
+        assert.ok(await up.isVisible(),"the mobile-width viewport exposes the movement buttons");
+        await up.focus();
+        assert.equal(await page.evaluate(()=>document.activeElement.id),"up");
         const beforeUnmappedKey=await paddleTop();
         await page.keyboard.press("ArrowLeft");
         await page.clock.runFor(35);
@@ -80,9 +85,30 @@ module.exports = async function verifyCanvas(repo, gameScript, {instrumented}) {
         await page.clock.runFor(85);
         await page.keyboard.up("Enter");
         const afterFocusedControl=await paddleTop();
-        assert.ok(afterFocusedControl>=0);
+        assert.ok(afterFocusedControl<beforeUnmappedKey,"focused Enter moves the drawn paddle");
         assert.notEqual(await status(),"Paused","focused movement button consumes Enter");
-        await page.locator("#up").blur();
+        await up.blur();
+        await up.evaluate(node=>{
+            node.scrollIntoView();
+            node.addEventListener("pointerdown",event=>{
+                node.dataset.activePointer=String(event.pointerId);
+            },{once:true});
+        });
+        const rect=await up.boundingBox();
+        assert.ok(rect);
+        await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+        await page.mouse.down();
+        await page.mouse.move(rect.x+rect.width/2+1,rect.y+rect.height/2);
+        await up.evaluate(node=>{
+            const pointer=Number(node.dataset.activePointer);
+            if(!node.hasPointerCapture(pointer)) throw Error("expected active pointer capture");
+            node.releasePointerCapture(pointer);
+        });
+        await page.mouse.move(rect.x+rect.width/2+2,rect.y+rect.height/2);
+        await page.clock.runFor(45);
+        assert.equal(await paddleTop(),afterFocusedControl,
+                     "losing capture before the first simulation step cancels the pending movement");
+        await page.mouse.up();
         await page.keyboard.press("Space");
         assert.equal(await status(),"Paused");
         await page.keyboard.press("Space");
@@ -102,12 +128,16 @@ module.exports = async function verifyCanvas(repo, gameScript, {instrumented}) {
             assert.equal((await response).status(),200);
             await page.clock.runFor(150);
             assert.equal(await status(),"Next serve");
+            await page.locator("#court").evaluate(canvas=>canvas.dispatchEvent(new PointerEvent("pointermove",
+                {pointerType:"touch",pointerId:17,buttons:1,clientY:400,bubbles:true})));
             await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
             assert.equal(await status(),"Next serve","scripted replay ignores live focus changes");
             await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
             await page.clock.runFor(24000);
             const link=page.locator('a[download="pong-original-ts-demo.json"]');
             assert.equal(await link.count(),1);
+            await page.clock.runFor(1000);
+            assert.equal(await link.count(),1,"the finished replay exports only once");
             const evidence=await link.evaluate(async link=>await (await fetch(link.href)).json());
             assert.equal(evidence.reports.length,13);
             assert.ok(evidence.captures.length>0);
