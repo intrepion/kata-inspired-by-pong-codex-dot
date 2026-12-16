@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 from private_x11 import display, interactive
+from softbuffer_modes import benchmark_contract, unidentified_key
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/softbuffer/Cargo.toml"
@@ -69,12 +70,8 @@ def measure(work, last):
             if tuple(int.from_bytes(header[i:i+4], "big") for i in (16,20)) != (900,500):
                 raise SystemExit(f"Unexpected replay PNG size: {frame.name}")
         print("Softbuffer replay verified: 13 telemetry states and six app-owned frames.")
-        result = interactive(live, xenv, server, work, benchmark=True)
-        entry, = [json.loads(line.removeprefix("PONG_BENCHMARK "))
-                  for line in result.splitlines() if line.startswith("PONG_BENCHMARK ")]
-        assert entry["metric"] == "frame_callback_interval_ms"
-        assert entry["samples"] > 0 and entry["resized"] is True
-        print("Softbuffer callback timer contract passed (no performance figures reported).")
+        unidentified_key(live, xenv, server, work)
+        benchmark_contract(live, xenv, server, work)
     binaries = [unit, live]
     profiles = sorted(work.glob("softbuffer-*.profraw"))
     if len(profiles) < 4:
