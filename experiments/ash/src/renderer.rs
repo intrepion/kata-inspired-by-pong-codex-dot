@@ -733,3 +733,44 @@ mod tests {
         assert!(!supported_capture_format(vk::Format::UNDEFINED));
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod private_vulkan_contract {
+    use super::*;
+    use winit::{dpi::LogicalSize, event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn empty_swapchain_and_zero_extent_can_recover_without_a_stale_capture() {
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Rc::new(event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Ash private swapchain check")
+                .with_inner_size(LogicalSize::new(900., 500.)),
+        ).unwrap());
+        let app = App::default();
+        let mut capture = None;
+        unsafe {
+            let mut renderer = Renderer::new(window.clone(), false).unwrap();
+            let extent = renderer.extent;
+            let swap = renderer.swap;
+            assert_ne!(swap, vk::SwapchainKHR::null());
+            renderer.resize(0, extent.height).unwrap();
+            renderer.resize(extent.width, 0).unwrap();
+            assert_eq!(renderer.swap, swap);
+            renderer.device.device_wait_idle().unwrap();
+            renderer.clear_swap();
+            let skipped = renderer.draw(&app, &mut capture).unwrap();
+            assert!(!skipped.presented && !skipped.resize);
+            assert!(capture.is_none());
+            let size = window.inner_size();
+            renderer.resize(size.width, size.height).unwrap();
+            assert!(renderer.draw(&app, &mut capture).unwrap().presented);
+        }
+    }
+}
