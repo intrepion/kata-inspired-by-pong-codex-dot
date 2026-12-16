@@ -29,10 +29,24 @@ def authored_test_lines():
         modules = list(re.finditer(r'^#\[cfg\((?:test|all\(test, target_os = "(?:linux|macos)"\))\)\]\nmod [a-z_]+ \{\n[\s\S]*?^}\s*$', source, re.M))
         if len(modules) != source.count("#[cfg(test)]") + source.count("#[cfg(all(test,"):
             raise SystemExit(f"Unexpected inline test module: {path.name}")
+        seams = list(re.finditer(
+            r'^        #\[cfg\(all\(target_os = "linux", test\)\)\]\n'
+            r'        (?:private_vulkan_contract::fail_after\(private_vulkan_contract::InitStage::[A-Za-z]+\)\?'
+            r'|let formats = private_vulkan_contract::surface_formats\(formats\)'
+            r'|let caps = private_vulkan_contract::capture_caps\(caps\)'
+            r'|let acquire = \|\| private_vulkan_contract::acquire_result\(acquire\)'
+            r'|let presentation = private_vulkan_contract::present_result\(presentation\));$',
+            source, re.M))
+        if len(seams) != (10 if path.name == "renderer.rs" else 0) or len(seams) != source.count(
+                '#[cfg(all(target_os = "linux", test))]'):
+            raise SystemExit(f"Unexpected test-only failure fixtures: {path.name}")
         excluded[path] = {
             n for match in modules for n in range(source[:match.start()].count("\n") + 1,
                                                    source[:match.end()].count("\n") + 1)
         }
+        for match in seams:
+            start = source[:match.start()].count("\n") + 1
+            excluded[path].update((start, start + 1))
     return excluded
 
 
@@ -97,6 +111,28 @@ def measure(work, excluded, source_snapshot):
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::empty_swapchain_and_zero_extent_can_recover_without_a_stale_capture"],
                        cwd=work, env=renderer_env, timeout=20, check=True)
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::partial_initialization_failures_can_reopen_and_render"],
+                       cwd=work, env=renderer_env, timeout=30, check=True)
+        print("Ash recovered and rendered after six partial Vulkan initialization failures.")
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::surface_rejection_does_not_leave_a_stale_swapchain_or_block_recovery"],
+                       cwd=work, env=renderer_env, timeout=20, check=True)
+        print("Ash rejected missing surface formats and capture support, then recovered a usable swapchain.")
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::frame_status_requests_rebuild_or_propagates_error"],
+                       cwd=work, env=renderer_env, timeout=25, check=True)
+        print("Ash rebuilt after out-of-date and suboptimal frames, and propagated surface loss.")
+        for test in ("fatal_resize_event_exits_frontend", "fatal_rebuild_exits_frontend_after_recoverable_redraw",
+                     "fatal_draw_exits_frontend"):
+            subprocess.run([unit, "--ignored", "--exact", f"renderer::private_vulkan_contract::{test}"],
+                           cwd=work, env=renderer_env, timeout=20, check=True)
+        print("Ash frontend recovered a stale swapchain and cleanly exited on three fatal renderer paths.")
+        for test in ("terminal_replay_retries_its_frame_before_exiting",
+                     "benchmark_ignores_unpresented_frame_and_reseeds_finished_scenario"):
+            subprocess.run([unit, "--ignored", "--exact", f"renderer::private_vulkan_contract::{test}"],
+                           cwd=work, env=renderer_env, timeout=20, check=True)
+        print("Ash retried the final replay frame and skipped benchmark sampling on an unpresented frame.")
         live_controls(live, xenv, work)
         invalid = work / "no-vulkan-driver.json"
         invalid.write_text('{"file_format_version":"1.0.0","ICD":{"library_path":"./unavailable.so","api_version":"1.0.0"}}')

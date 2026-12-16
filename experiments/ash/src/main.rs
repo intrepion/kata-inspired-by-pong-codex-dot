@@ -579,3 +579,47 @@ mod quick_tap_guard_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ash_key_contracts {
+    use super::*;
+    use pong_low_level_common::State;
+
+    #[test]
+    fn match_end_ignores_restart_release_and_repeat_until_fresh_press() {
+        for key in [KeyCode::Space, KeyCode::KeyR] {
+            let mut app = Frontend::default();
+            app.app.game.state = State::Over;
+            app.app.game.scores = [1, 2];
+            for (pressed, repeat) in [(false, false), (true, true)] {
+                assert!(!app.handle_key(key, pressed, repeat));
+                assert_eq!(app.app.game.state, State::Over);
+                assert_eq!(app.app.game.scores, [1, 2]);
+            }
+            assert!(!app.handle_key(key, true, false));
+            assert_eq!(app.app.game.state, State::Playing);
+            assert_eq!(app.app.game.scores, [0, 0]);
+        }
+    }
+
+    #[test]
+    fn movement_after_match_end_waits_for_restart_and_fresh_press() {
+        let mut app = Frontend::default();
+        app.app.game.state = State::Over;
+        assert!(!app.handle_key(KeyCode::ArrowUp, true, false));
+        assert_eq!(app.app.game.state, State::Over);
+        assert!(!app.app.up);
+        assert!(!app.handle_key(KeyCode::KeyR, true, false));
+        assert!(!app.app.up);
+        assert!(!app.handle_key(KeyCode::ArrowUp, false, false));
+        assert!(!app.handle_key(KeyCode::ArrowUp, true, false));
+        assert!(app.app.up);
+    }
+
+    #[test]
+    fn escape_release_does_not_quit() {
+        let mut app = Frontend::default();
+        assert!(!app.handle_focused_key(true, KeyCode::Escape, false, false));
+        assert!(app.handle_focused_key(true, KeyCode::Escape, true, false));
+    }
+}

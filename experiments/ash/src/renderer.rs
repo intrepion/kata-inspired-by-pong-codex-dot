@@ -148,6 +148,8 @@ impl Renderer {
             #[cfg(target_os = "macos")]
             metal_layer: None,
         };
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::Instance)?;
         #[cfg(target_os = "macos")]
         let surface = {
             let handle = match window.window_handle()?.as_raw() {
@@ -172,6 +174,8 @@ impl Renderer {
             &entry, &instance, display, window.window_handle()?.as_raw(), None,
         )?;
         init.surface = Some(surface);
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::Surface)?;
         let mut selected = None;
         for p in instance.enumerate_physical_devices()? {
             for (index, q) in instance
@@ -224,6 +228,8 @@ impl Renderer {
             None,
         )?;
         init.device = Some(device.clone());
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::Device)?;
         let queue = device.get_device_queue(family, 0);
         let swap_api = ash::khr::swapchain::Device::new(&instance, &device);
         let pool = device.create_command_pool(
@@ -233,6 +239,8 @@ impl Renderer {
             None,
         )?;
         init.pool = Some(pool);
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::Pool)?;
         let cmd = device.allocate_command_buffers(
             &vk::CommandBufferAllocateInfo::default()
                 .command_pool(pool)
@@ -241,8 +249,12 @@ impl Renderer {
         )?[0];
         let acquired = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
         init.acquired = Some(acquired);
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::AcquireSemaphore)?;
         let finished = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
         init.finished = Some(finished);
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::PresentSemaphore)?;
         #[cfg(target_os = "macos")]
         let metal_layer = init.metal_layer.take().expect("Metal layer initialized");
         init.armed = false;
@@ -314,6 +326,8 @@ impl Renderer {
         let formats = self
             .surface_api
             .get_physical_device_surface_formats(self.physical, self.surface)?;
+        #[cfg(all(target_os = "linux", test))]
+        let formats = private_vulkan_contract::surface_formats(formats);
         let mut format = *formats
             .iter()
             .find(|f| f.format == vk::Format::B8G8R8A8_UNORM)
@@ -344,6 +358,8 @@ impl Renderer {
         .into_iter()
         .find(|a| caps.supported_composite_alpha.contains(*a))
         .ok_or("No composite alpha mode")?;
+        #[cfg(all(target_os = "linux", test))]
+        let caps = private_vulkan_contract::capture_caps(caps);
         let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
         if self.capture_enabled {
             if !caps
@@ -479,12 +495,15 @@ impl Renderer {
         // Intentionally serialize this learning baseline; queue idle also makes presentation
         // semaphore reuse safe. Production engines use per-frame/per-image sync instead.
         self.device.queue_wait_idle(self.queue)?;
-        let (index, suboptimal) = match self.swap_api.acquire_next_image(
+        let acquire = || self.swap_api.acquire_next_image(
             self.swap,
             u64::MAX,
             self.acquired,
             vk::Fence::null(),
-        ) {
+        );
+        #[cfg(all(target_os = "linux", test))]
+        let acquire = || private_vulkan_contract::acquire_result(acquire);
+        let (index, suboptimal) = match acquire() {
             Ok(v) => v,
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 return Ok(DrawOutcome {
@@ -650,13 +669,16 @@ impl Renderer {
             pong_scenario::Demo::save_rgb(path, &pixels, self.extent.width, self.extent.height);
             *capture = None;
         }
-        match self.swap_api.queue_present(
+        let presentation = self.swap_api.queue_present(
             self.queue,
             &vk::PresentInfoKHR::default()
                 .wait_semaphores(&signals)
                 .swapchains(&[self.swap])
                 .image_indices(&[index]),
-        ) {
+        );
+        #[cfg(all(target_os = "linux", test))]
+        let presentation = private_vulkan_contract::present_result(presentation);
+        match presentation {
             Ok(v) => Ok(DrawOutcome {
                 resize: v || suboptimal,
                 presented: true,
@@ -738,6 +760,399 @@ mod tests {
 mod private_vulkan_contract {
     use super::*;
     use winit::{dpi::LogicalSize, event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum InitStage {
+        Instance,
+        Surface,
+        Device,
+        Pool,
+        AcquireSemaphore,
+        PresentSemaphore,
+    }
+
+    thread_local! {
+        static FAIL_INIT_AFTER: std::cell::Cell<Option<InitStage>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn fail_after(stage: InitStage) -> Result<()> {
+        FAIL_INIT_AFTER.with(|next| {
+            if next.get() == Some(stage) {
+                next.set(None);
+                return Err(format!("test stopped after {stage:?}").into());
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn partial_initialization_failures_can_reopen_and_render() {
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Rc::new(event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Ash private initialization cleanup")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        for stage in [
+            InitStage::Instance,
+            InitStage::Surface,
+            InitStage::Device,
+            InitStage::Pool,
+            InitStage::AcquireSemaphore,
+            InitStage::PresentSemaphore,
+        ] {
+            FAIL_INIT_AFTER.set(Some(stage));
+            let error = match unsafe { Renderer::new(window.clone(), false) } {
+                Ok(_) => panic!("expected injected initialization failure after {stage:?}"),
+                Err(error) => error,
+            };
+            assert_eq!(error.to_string(), format!("test stopped after {stage:?}"));
+            assert_eq!(FAIL_INIT_AFTER.get(), None);
+            let mut recovered = unsafe { Renderer::new(window.clone(), false) }.unwrap();
+            let result = unsafe { recovered.draw(&App::default(), &mut None) }.unwrap();
+            assert!(result.presented, "could not draw after {stage:?}");
+        }
+    }
+
+    thread_local! {
+        static HIDE_SURFACE_FORMATS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static HIDE_TRANSFER_SRC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn surface_formats(mut formats: Vec<vk::SurfaceFormatKHR>) -> Vec<vk::SurfaceFormatKHR> {
+        if HIDE_SURFACE_FORMATS.replace(false) {
+            assert!(!formats.is_empty());
+            formats.clear();
+        }
+        formats
+    }
+
+    pub(super) fn capture_caps(mut caps: vk::SurfaceCapabilitiesKHR) -> vk::SurfaceCapabilitiesKHR {
+        if HIDE_TRANSFER_SRC.replace(false) {
+            assert!(caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+            caps.supported_usage_flags &= !vk::ImageUsageFlags::TRANSFER_SRC;
+        }
+        caps
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn surface_rejection_does_not_leave_a_stale_swapchain_or_block_recovery() {
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Rc::new(event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Ash private surface capabilities")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        let size = window.inner_size();
+        let app = App::default();
+        let mut renderer = unsafe { Renderer::new(window, true) }.unwrap();
+        for (no_formats, error) in [
+            (true, "No Vulkan surface formats"),
+            (false, "Surface cannot copy app-owned swapchain images; scripted capture unsupported"),
+        ] {
+            HIDE_SURFACE_FORMATS.set(no_formats);
+            HIDE_TRANSFER_SRC.set(!no_formats);
+            let result = unsafe { renderer.resize(size.width, size.height) };
+            assert_eq!(result.unwrap_err().to_string(), error);
+            assert_eq!(renderer.swap, vk::SwapchainKHR::null());
+            let unavailable = unsafe { renderer.draw(&app, &mut None) }.unwrap();
+            assert!(!unavailable.presented);
+            unsafe { renderer.resize(size.width, size.height) }.unwrap();
+            assert!(unsafe { renderer.draw(&app, &mut None) }.unwrap().presented);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum FrameStatus {
+        AcquireError(vk::Result),
+        AcquireSuboptimal,
+        PresentSuboptimal,
+        PresentError(vk::Result),
+    }
+
+    thread_local! {
+        static FRAME_STATUS: std::cell::Cell<Option<FrameStatus>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn acquire_result(
+        real: impl FnOnce() -> std::result::Result<(u32, bool), vk::Result>,
+    ) -> std::result::Result<(u32, bool), vk::Result> {
+        match FRAME_STATUS.get() {
+            Some(FrameStatus::AcquireError(error)) => {
+                FRAME_STATUS.set(None);
+                // No driver call: do not acquire an image or signal its semaphore.
+                Err(error)
+            }
+            Some(FrameStatus::AcquireSuboptimal) => {
+                FRAME_STATUS.set(None);
+                real().map(|(index, _)| (index, true))
+            }
+            _ => real(),
+        }
+    }
+
+    pub(super) fn present_result(real: std::result::Result<bool, vk::Result>) -> std::result::Result<bool, vk::Result> {
+        // Require a real present first, so no image or semaphore is abandoned.
+        real.and_then(|suboptimal| match FRAME_STATUS.take() {
+            Some(FrameStatus::PresentSuboptimal) => Ok(true),
+            Some(FrameStatus::PresentError(error)) => Err(error),
+            None => Ok(suboptimal),
+            _ => panic!("acquire fixture was not consumed"),
+        })
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn frame_status_requests_rebuild_or_propagates_error() {
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Rc::new(event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Ash private frame status")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        let size = window.inner_size();
+        let app = App::default();
+        let stale = vk::Result::ERROR_OUT_OF_DATE_KHR;
+        let lost = vk::Result::ERROR_SURFACE_LOST_KHR;
+        for (status, presented, expected_error) in [
+            (FrameStatus::AcquireError(stale), false, None),
+            (FrameStatus::AcquireSuboptimal, true, None),
+            (FrameStatus::PresentSuboptimal, true, None),
+            (FrameStatus::PresentError(stale), false, None),
+            (FrameStatus::AcquireError(lost), false, Some(lost)),
+            (FrameStatus::PresentError(lost), false, Some(lost)),
+        ] {
+            let mut renderer = unsafe { Renderer::new(window.clone(), false) }.unwrap();
+            let old_swap = renderer.swap;
+            FRAME_STATUS.set(Some(status));
+            let result = unsafe { renderer.draw(&app, &mut None) };
+            assert!(FRAME_STATUS.get().is_none());
+            if let Some(expected) = expected_error {
+                let Err(error) = result else { panic!("surface loss must be returned"); };
+                assert_eq!(error.downcast_ref::<vk::Result>(), Some(&expected));
+            } else {
+                let frame = result.unwrap();
+                assert!(frame.resize);
+                assert_eq!(frame.presented, presented);
+                assert_eq!(renderer.swap, old_swap);
+                unsafe { renderer.resize(size.width, size.height) }.unwrap();
+                assert!(unsafe { renderer.draw(&app, &mut None) }.unwrap().presented);
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum FrontendFailure {
+        ResizeEvent,
+        RedrawResize,
+        Draw,
+    }
+
+    fn frontend_failure_case(failure: FrontendFailure) {
+        use crate::Frontend;
+        use winit::{application::ApplicationHandler, event::WindowEvent,
+                    event_loop::ActiveEventLoop, window::WindowId};
+
+        struct Probe {
+            frontend: Frontend,
+            failure: FrontendFailure,
+            checked: bool,
+        }
+
+        impl ApplicationHandler for Probe {
+            fn resumed(&mut self, active: &ActiveEventLoop) {
+                self.frontend.resumed(active);
+                assert!(!self.frontend.failed);
+                let owned = self.frontend.window.as_ref().unwrap().clone();
+                self.frontend.resumed(active);
+                assert_eq!(self.frontend.window.as_ref().unwrap().id(), owned.id());
+                owned.request_redraw();
+            }
+
+            fn window_event(&mut self, active: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+                let f = &mut self.frontend;
+                if !matches!(event, WindowEvent::RedrawRequested) {
+                    f.window_event(active, id, event);
+                    return;
+                }
+                assert!(!self.checked);
+                let owned = f.window.take().unwrap();
+                assert_eq!(id, owned.id());
+                f.window_event(active, id, WindowEvent::RedrawRequested);
+                let size = owned.inner_size();
+                f.window = Some(owned);
+                let renderer = f.renderer.take().unwrap();
+                f.window_event(active, id, WindowEvent::Resized(size));
+                f.window_event(active, id, WindowEvent::RedrawRequested);
+                assert!(!f.failed && !active.exiting());
+                f.renderer = Some(renderer);
+
+                if matches!(self.failure, FrontendFailure::RedrawResize) {
+                    FRAME_STATUS.set(Some(FrameStatus::AcquireError(vk::Result::ERROR_OUT_OF_DATE_KHR)));
+                    f.window_event(active, id, WindowEvent::RedrawRequested);
+                    assert!(FRAME_STATUS.get().is_none());
+                    assert!(!f.failed && !active.exiting(), "normal swapchain rebuild should recover");
+                }
+
+                match self.failure {
+                    FrontendFailure::ResizeEvent => {
+                        HIDE_SURFACE_FORMATS.set(true);
+                        f.window_event(active, id, WindowEvent::Resized(size));
+                        assert!(!HIDE_SURFACE_FORMATS.get());
+                    }
+                    FrontendFailure::RedrawResize => {
+                        HIDE_SURFACE_FORMATS.set(true);
+                        FRAME_STATUS.set(Some(FrameStatus::AcquireError(vk::Result::ERROR_OUT_OF_DATE_KHR)));
+                        f.window_event(active, id, WindowEvent::RedrawRequested);
+                        assert!(!HIDE_SURFACE_FORMATS.get() && FRAME_STATUS.get().is_none());
+                    }
+                    FrontendFailure::Draw => {
+                        FRAME_STATUS.set(Some(FrameStatus::AcquireError(vk::Result::ERROR_SURFACE_LOST_KHR)));
+                        f.window_event(active, id, WindowEvent::RedrawRequested);
+                        assert!(FRAME_STATUS.get().is_none());
+                    }
+                }
+                assert!(f.failed && active.exiting(), "fatal renderer errors must stop the frontend");
+                self.checked = true;
+            }
+        }
+
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let mut probe = Probe { frontend: Frontend::default(), failure, checked: false };
+        event_loop.run_app(&mut probe).unwrap();
+        assert!(probe.checked && probe.frontend.failed);
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn fatal_resize_event_exits_frontend() {
+        frontend_failure_case(FrontendFailure::ResizeEvent);
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn fatal_rebuild_exits_frontend_after_recoverable_redraw() {
+        frontend_failure_case(FrontendFailure::RedrawResize);
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn fatal_draw_exits_frontend() {
+        frontend_failure_case(FrontendFailure::Draw);
+    }
+
+    fn run_owned<F: FnOnce(&mut crate::Frontend, &winit::event_loop::ActiveEventLoop, winit::window::WindowId)>(
+        capture: bool, exercise: F,
+    ) {
+        use winit::{application::ApplicationHandler, event::WindowEvent,
+                    event_loop::ActiveEventLoop, window::WindowId};
+        struct Callback<F> {
+            frontend: crate::Frontend,
+            exercise: Option<F>,
+        }
+        impl<F: FnOnce(&mut crate::Frontend, &ActiveEventLoop, WindowId)> ApplicationHandler for Callback<F> {
+            fn resumed(&mut self, active: &ActiveEventLoop) {
+                self.frontend.resumed(active);
+                assert!(!self.frontend.failed);
+                self.frontend.window.as_ref().unwrap().request_redraw();
+            }
+            fn window_event(&mut self, active: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+                if matches!(event, WindowEvent::RedrawRequested) {
+                    assert_eq!(self.frontend.window.as_ref().unwrap().id(), id);
+                    self.exercise.take().unwrap()(&mut self.frontend, active, id);
+                    assert!(active.exiting());
+                }
+            }
+        }
+        assert!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("ASH_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let loop_ = builder.build().unwrap();
+        let mut callback = Callback {
+            frontend: crate::Frontend { capture_enabled: capture, ..Default::default() },
+            exercise: Some(exercise),
+        };
+        loop_.run_app(&mut callback).unwrap();
+        assert!(callback.exercise.is_none() && !callback.frontend.failed);
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn terminal_replay_retries_its_frame_before_exiting() {
+        use winit::{application::ApplicationHandler, event::WindowEvent};
+        run_owned(true, |f, active, id| {
+            let directory = std::env::current_dir().unwrap().join("ash-terminal-retry");
+            std::fs::create_dir(&directory).unwrap();
+            let mut demo = pong_scenario::Demo::new(Some(directory));
+            let mut path = None;
+            for _ in 0..400 {
+                demo.advance(&mut f.app.game, 0.1);
+                path = demo.capture_path();
+                if demo.finished() {
+                    break;
+                }
+            }
+            assert!(demo.finished());
+            let path = path.expect("the final replay frame is a checkpoint");
+            f.pending_capture = Some(path.clone());
+            f.demo = Some(demo);
+            f.window_event(active, id, WindowEvent::Focused(false));
+            FRAME_STATUS.set(Some(FrameStatus::AcquireError(vk::Result::ERROR_OUT_OF_DATE_KHR)));
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(FRAME_STATUS.get().is_none() && !active.exiting());
+            assert_eq!(f.pending_capture.as_ref(), Some(&path));
+            assert!(!path.exists(), "unpresentable replay frame must not write a stale image");
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(f.pending_capture.is_none());
+            assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(active.exiting());
+        });
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn benchmark_ignores_unpresented_frame_and_reseeds_finished_scenario() {
+        use winit::{application::ApplicationHandler, event::WindowEvent};
+        run_owned(false, |f, active, id| {
+            f.benchmarking = true;
+            while !f.scenario.finished() {
+                f.scenario.advance(&mut f.app.game);
+            }
+            f.accumulator = pong_scenario::STEP;
+            f.window_event(active, id, WindowEvent::Focused(false));
+            FRAME_STATUS.set(Some(FrameStatus::AcquireError(vk::Result::ERROR_OUT_OF_DATE_KHR)));
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(FRAME_STATUS.get().is_none() && !active.exiting());
+            assert!(!f.scenario.finished());
+            assert!((1..1440).contains(&f.scenario.tick()));
+            assert!(f.benchmark.is_none(), "unpresented frames must not start the sampler");
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(f.benchmark.is_some());
+            active.exit();
+        });
+    }
 
     #[test]
     #[ignore = "run only on the isolated X11 display with software Vulkan"]
