@@ -99,3 +99,10 @@ jobs:
           RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$tool/target" WASM_BINDGEN="$tool/$asset/wasm-bindgen" bash scripts/build-web-framework.sh leptos
           RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$tool/target" WASM_BINDGEN="$tool/$asset/wasm-bindgen" bash tests/coverage-leptos/build-cleanup.sh "$tool/cleanup"
           node tests/coverage-leptos/browser.cjs experiments/leptos/dist "$tool/cleanup"
+      - name: Report shared low-level Pong coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 tests/coverage-low-level/report.py
