@@ -165,6 +165,12 @@ def live(binary, env, work):
             for size in [(650, 380), (1000, 590)]:
                 resize(x, window, size)
                 until(lambda: paddle_position(x, window), lambda y: y is not None and abs(y - initial) < 5)
+            # At 165 px the requested footer font is 2, but the pinned
+            # Raylib MeasureText clamps to 10 px and exceeds the 159.5 px
+            # footer width. This exercises font shrinking to 1, unlike 84 px
+            # where the app starts at 1 and never enters the fitting loop.
+            resize(x, window, (165, 105))
+            until(lambda: paddle_position(x, window))
             resize(x, window, (84, 60))
             time.sleep(0.12)
             assert proc.poll() is None, "unusually small viewport closed the game"
@@ -181,6 +187,9 @@ def benchmark_contract(binary, env, work):
         assert not x.children()
         with app(binary, env, work, "timing-contract", "--benchmark") as (proc, log):
             window = find_window(x, proc)
+            x.focus(window)
+            x.focus(x.root)
+            time.sleep(0.12)
             x.focus(window)
             time.sleep(6)
             resize(x, window, (760, 440))
@@ -200,8 +209,48 @@ def replay_abort(binary, env, work):
             window = find_window(x, proc)
             x.focus(window)
             until(lambda: paddle_position(x, window))
+            x.focus(x.root)
+            time.sleep(0.12)
+            x.focus(window)
             with held(x, window, 0xFF1B):
                 assert proc.wait(timeout=4) == 0
     assert not any('"finished":true' in line for line in log.read_text().splitlines()
                    if line.startswith("{"))
     print("Raylib scripted mode exits cleanly on focused Escape.")
+
+
+def close_window(x, window):
+    # Deliver the same WM_DELETE_WINDOW protocol a window manager uses, only
+    # to the exact client we launched on the isolated, otherwise empty X server.
+    P, U, I, L = C.c_void_p, C.c_ulong, C.c_int, C.c_long
+
+    class Message(C.Structure):
+        _fields_ = [("type", I), ("serial", U), ("send_event", I), ("display", P),
+                    ("window", U), ("message_type", U), ("format", I), ("data", L * 5)]
+
+    class Event(C.Union):
+        _fields_ = [("message", Message), ("padding", L * 24)]
+
+    assert x.title(window).startswith(TITLE)
+    x.x.XInternAtom.argtypes = [P, C.c_char_p, I]
+    x.x.XInternAtom.restype = U
+    protocols = x.x.XInternAtom(x.handle, b"WM_PROTOCOLS", 1)
+    delete_window = x.x.XInternAtom(x.handle, b"WM_DELETE_WINDOW", 1)
+    assert protocols and delete_window
+    event = Event()
+    event.message = Message(33, 0, 1, x.handle, window, protocols, 32, (L * 5)(delete_window))
+    x.x.XSendEvent.argtypes = [P, U, I, L, C.POINTER(Event)]
+    x.x.XSendEvent.restype = I
+    assert x.x.XSendEvent(x.handle, window, 0, 0, C.byref(event))
+    x.x.XSync(x.handle, 0)
+
+
+def window_manager_close(binary, env, work):
+    with connection(env) as x:
+        assert not x.children()
+        with app(binary, env, work, "window-manager-close") as (proc, _):
+            window = find_window(x, proc)
+            assert x.title(window) == TITLE
+            close_window(x, window)
+            assert proc.wait(timeout=6) == 0
+    print("Raylib private X11 closed cleanly on a window-manager request.")
