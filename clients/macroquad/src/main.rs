@@ -558,3 +558,21 @@ mod checked_frontend_contracts {
         assert_eq!((elapsed, accumulated, gate.step_axis()), (0., 0., 0.));
     }
 }
+
+#[cfg(test)]
+mod checked_focus_listener_ticks {
+    use super::*;
+    use miniquad::EventHandler;
+
+    #[test]
+    fn listener_tick_neither_creates_nor_clears_focus_loss() {
+        let mut listener = FocusEvents::default();
+        listener.update();
+        listener.draw();
+        assert!(!listener.lost);
+        listener.window_minimized_event();
+        listener.update();
+        listener.draw();
+        assert!(listener.lost);
+    }
+}

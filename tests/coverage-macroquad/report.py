@@ -64,6 +64,14 @@ def measure(work, scope):
     with display(work) as (xenv, _):
         xenv = dict(xenv, LLVM_PROFILE_FILE=env["LLVM_PROFILE_FILE"],
                     LIBGL_ALWAYS_SOFTWARE="1")
+        rejected = subprocess.run(
+            [live, "--benchmark", "--scripted-test"], cwd=work, env=xenv,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=30,
+        )
+        if rejected.returncode == 0 or "benchmark and replay/capture modes are distinct" not in rejected.stdout:
+            raise SystemExit(f"Conflicting modes should fail with their explicit diagnostic: {rejected.stdout}")
+        print("Macroquad rejected simultaneous benchmark and scripted replay.")
         live_controls(live, xenv, work)
         frames = work / "frames"
         result = output(live, "--scripted-test", "--scripted-captures", frames, env=xenv, timeout=30)
