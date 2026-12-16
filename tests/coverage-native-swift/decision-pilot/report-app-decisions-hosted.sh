@@ -32,12 +32,19 @@ schemes:
 YAML
 "$gen" generate
 device=$(xcrun simctl list devices available -j | python3 "$root/tests/coverage-native-swift/report-ios.py" simulator)
+# Starting the simulator ourselves stops xcodebuild from owning its lifetime.
+# If it nevertheless shuts down, boot this same simulator before container lookup.
+xcrun simctl bootstatus "$device" -b
 printf 'Swift app decision pilot source: %s\n' "$GITHUB_SHA"
 xcodebuild -project PongNativeSwift.xcodeproj -scheme PongNativeSwiftDecisionPilot \
   -destination "platform=iOS Simulator,id=$device" -configuration Debug \
   -parallel-testing-enabled NO -derivedDataPath "$scratch/derived" \
   -resultBundlePath "$scratch/branch-ui.xcresult" CODE_SIGNING_ALLOWED=NO \
   ENABLE_DEBUG_DYLIB=NO test | tee "$scratch/ui.log"
-sandbox=$(xcrun simctl get_app_container "$device" com.intrepion.pong.native.swift data)
+if ! sandbox=$(xcrun simctl get_app_container "$device" com.intrepion.pong.native.swift data); then
+  xcrun simctl bootstatus "$device" -b
+  sandbox=$(xcrun simctl get_app_container "$device" com.intrepion.pong.native.swift data)
+fi
+[[ -d "$sandbox" && -s "$sandbox/Library/Caches/pong-report-only-decisions.tsv" ]]
 python3 "$tools/report-app-decisions.py" "$scratch/app-probe-manifest.json" "$sandbox/Library/Caches/pong-report-only-decisions.tsv"
 test -z "$(git -C "$root" status --porcelain --untracked-files=no)"
