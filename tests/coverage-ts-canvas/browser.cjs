@@ -30,6 +30,8 @@ module.exports = async function verifyCanvas(repo, gameScript, {instrumented}) {
         page.on("pageerror",error=>errors.push(error.message));
         await page.route("**/*",route=>new URL(route.request().url()).origin===origin ? route.continue():route.abort());
         await page.clock.install({time:new Date("2026-12-15T20:00:00Z")});
+        // Freeze wall-clock advancement between explicit frames and input events.
+        await page.clock.pauseAt(new Date("2026-12-15T20:00:01Z"));
         await page.goto(origin);
         await page.clock.runFor(35);
         const status = () => page.locator("#status").textContent();
