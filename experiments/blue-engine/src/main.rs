@@ -248,6 +248,8 @@ fn main() -> Result<(), blue_engine::error::Error> {
     let mut benchmark_done = false;
     #[cfg(feature = "windowed")]
     let mut scenario = pong_scenario::Scenario::default();
+    #[cfg(all(pong_blue_coverage_fixture, feature = "windowed"))]
+    coverage_fixture::prime_scenario_if_requested(&mut scenario, benchmarking);
     let mut engine = Engine::new_config(EngineSettings {
         width: if cfg!(feature = "capture-headless") {
             1024
@@ -963,6 +965,17 @@ mod coverage_goal_tests {
 mod coverage_fixture {
     #[cfg(feature = "capture-headless")]
     use super::*;
+
+    #[cfg(feature = "windowed")]
+    pub(super) fn prime_scenario_if_requested(scenario: &mut pong_scenario::Scenario, benchmarking: bool) {
+        if std::env::var_os("PONG_BLUE_TEST_SCENARIO_ROLLOVER").is_none() {
+            return;
+        }
+        assert!(benchmarking);
+        let mut game = pong_core::Game::new(pong_scenario::SEED);
+        while !scenario.finished() { scenario.advance(&mut game); }
+        println!("Blue Engine primed a completed scenario for the live timer rollover check.");
+    }
 
     #[cfg(feature = "capture-headless")]
     pub(super) fn check_rect_if_requested(engine: &mut Engine) {
