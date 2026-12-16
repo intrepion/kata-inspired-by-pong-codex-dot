@@ -255,3 +255,8 @@ jobs:
         run: |
           swift --version
           python3 -u -B tests/coverage-native-swift/report.py
+      - name: Report native Kotlin JVM coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.native_kotlin != 'false'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 -u -B tests/coverage-native-kotlin/report.py
