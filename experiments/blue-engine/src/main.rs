@@ -263,6 +263,8 @@ fn main() -> Result<(), blue_engine::error::Error> {
         present_mode: blue_engine::wgpu::PresentMode::AutoVsync,
         ..Default::default()
     })?;
+    #[cfg(all(pong_blue_coverage_fixture, feature = "capture-headless"))]
+    coverage_fixture::check_rect_if_requested(&mut engine);
     engine.renderer.set_clear_color(0.047, 0.129, 0.118, 1.);
     for name in ["court", "player", "cpu", "ball"] {
         square(
@@ -384,6 +386,8 @@ fn main() -> Result<(), blue_engine::error::Error> {
         });
         engine.camera.update_view_projection(&mut engine.renderer);
     }
+    #[cfg(all(pong_blue_coverage_fixture, feature = "windowed"))]
+    let mut pending_test_winner = std::env::var_os("PONG_BLUE_TEST_WINNER").is_some();
     engine.update_loop(move |engine| {
         let now = Instant::now();
         let dt = now.duration_since(previous).as_secs_f32().min(0.1);
@@ -397,7 +401,10 @@ fn main() -> Result<(), blue_engine::error::Error> {
             let (width, height) = (engine.renderer.config.width, engine.renderer.config.height);
             assert_eq!(rgba.len(), width as usize * height as usize * 4);
             use blue_engine::wgpu::TextureFormat;
-            let bgra = match engine.renderer.config.format {
+            let format = engine.renderer.config.format;
+            #[cfg(pong_blue_coverage_fixture)]
+            let (rgba, format) = coverage_fixture::readback(rgba, format);
+            let bgra = match format {
                 TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => true,
                 TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => false,
                 other => panic!("Unsupported app-frame format {other:?}"),
@@ -472,6 +479,15 @@ fn main() -> Result<(), blue_engine::error::Error> {
             let segment = message.as_bytes().get(ch).and_then(|c| glyph_runs(glyph(*c)[row])[run]);
             let (x, width) = segment.map_or((0., 0.), |(start, len)| (left + ch as f32*24. + start as f32*4., len as f32*4.));
             rect(engine, &format!("status-{i}"), x, 160. + row as f32*4., width, if width > 0. {4.} else {0.}, 0.2);
+        }
+        #[cfg(all(pong_blue_coverage_fixture, feature = "windowed"))]
+        if pending_test_winner && game.state == State::Playing {
+            pending_test_winner = false;
+            game.scores = [WIN - 1, 0];
+            game.serve = 0.;
+            game.ball.x = W + BALL - 1.;
+            game.ball.vx = 350.;
+            game.ball.vy = 0.;
         }
         if hint_state_changed(&mut previous_hint_state, game.state) {
             let hint = hint_message(game.state);
@@ -852,6 +868,139 @@ mod checked_windowed_contracts {
                 previous_end = Some(start + len);
             }
             assert_eq!(restored, row);
+        }
+    }
+}
+
+#[cfg(test)]
+mod coverage_goal_tests {
+    use super::*;
+
+    #[test]
+    fn suppressed_start_edge_must_clear_before_it_can_act_again() {
+        let mut actions = ActionGate::default();
+        let enter = [true, false, false, false, false];
+        actions.on_focus_loss();
+        assert_eq!(actions.sample(enter, enter), [false; 5]);
+        assert_eq!(actions.sample([false; 5], enter), [false; 5]);
+        assert_eq!(actions.sample([false; 5], [false; 5]), [false; 5]);
+        assert_eq!(actions.sample(enter, enter), enter);
+    }
+
+    #[test]
+    fn held_down_axis_survives_ticks_without_latching_after_release() {
+        let mut movement = MovementGate::default();
+        movement.sample_live(State::Playing, [false; 4], [false; 4], false);
+        let down = [false, false, false, true];
+        movement.sample_live(State::Playing, down, down, false);
+        assert_eq!(movement.next_axis(), 1.);
+        assert_eq!(movement.next_axis(), 1.);
+        movement.sample_live(State::Playing, [false; 4], [false; 4], false);
+        assert_eq!(movement.next_axis(), 0.);
+    }
+
+    #[test]
+    fn start_keys_during_play_preserve_the_current_match() {
+        for key in [0, 4] {
+            let mut game = Game::new(42);
+            game.start();
+            game.scores = [2, 3];
+            let mut movement = MovementGate::default();
+            let mut actions = [false; 5];
+            actions[key] = true;
+            assert!(!apply_live_actions(&mut game, &mut movement, actions));
+            assert_eq!(game.state, State::Playing);
+            assert_eq!(game.scores, [2, 3]);
+        }
+    }
+
+    #[test]
+    fn winning_point_stops_catchup_even_if_time_remains() {
+        let mut game = Game::new(42);
+        game.start();
+        game.scores = [WIN - 1, 0];
+        game.serve = 0.;
+        game.ball.x = W + BALL - 1.;
+        game.ball.vx = 350.;
+        game.ball.vy = 0.;
+        let mut remainder = 0.002;
+        let mut input_polls = 0;
+        step_live_frame(&mut game, &mut remainder, false, 0.08, || {
+            input_polls += 1;
+            0.
+        });
+        assert_eq!(game.state, State::Over);
+        assert_eq!(game.scores, [WIN, 0]);
+        assert_eq!(input_polls, 1);
+        assert_eq!(remainder, 0.);
+    }
+
+    #[test]
+    fn tied_terminal_state_has_a_neutral_title_and_court_message() {
+        let mut game = Game::new(42);
+        game.state = State::Over;
+        game.scores = [WIN, WIN];
+        assert_eq!(status_label(&game), "Match over");
+        assert_eq!(court_message(&game), Some("OVER"));
+    }
+
+    #[test]
+    fn frame_in_nonplaying_state_drops_elapsed_without_polling_input() {
+        for state in [State::Ready, State::Paused, State::Over] {
+            let mut game = Game::new(42);
+            game.state = state;
+            let mut remainder = 0.003;
+            step_live_frame(&mut game, &mut remainder, false, 0.08, || {
+                panic!("nonplaying frame requested movement input")
+            });
+            assert_eq!(game.state, state);
+            assert_eq!(remainder, 0.);
+        }
+    }
+}
+
+#[cfg(pong_blue_coverage_fixture)]
+mod coverage_fixture {
+    #[cfg(feature = "capture-headless")]
+    use super::*;
+
+    #[cfg(feature = "capture-headless")]
+    pub(super) fn check_rect_if_requested(engine: &mut Engine) {
+        if std::env::var_os("PONG_BLUE_TEST_RECT").is_none() {
+            return;
+        }
+        let name = "coverage-rectangle";
+        rect(engine, name, 0., 0., 20., 12., 0.);
+        assert!(engine.objects.get_mut(name).is_none());
+        square(name, ObjectSettings::default(), &mut engine.renderer, &mut engine.objects)
+            .expect("software renderer should create a square");
+        rect(engine, name, 0., 0., 20., 0., 0.);
+        assert!(!engine.objects.get_mut(name).unwrap().is_visible);
+        rect(engine, name, 0., 0., 20., 12., 0.);
+        assert!(engine.objects.get_mut(name).unwrap().is_visible);
+        engine.objects.remove(name);
+        println!("Blue Engine rectangle safely skipped missing objects and hid zero-height rectangles.");
+    }
+
+    #[cfg(feature = "capture-headless")]
+    pub(super) fn readback(
+        bytes: &[u8],
+        format: blue_engine::wgpu::TextureFormat,
+    ) -> (std::borrow::Cow<'_, [u8]>, blue_engine::wgpu::TextureFormat) {
+        use blue_engine::wgpu::TextureFormat;
+        use std::borrow::Cow;
+        let selected = std::env::var("PONG_BLUE_TEST_CAPTURE_FORMAT").ok();
+        match selected.as_deref() {
+            Some("rgba") => {
+                // Emulate RGBA delivery without mutating the GPU texture or its format.
+                assert_eq!(format, TextureFormat::Bgra8UnormSrgb);
+                let mut pixels = bytes.to_vec();
+                for pixel in pixels.chunks_exact_mut(4) { pixel.swap(0, 2); }
+                (Cow::Owned(pixels), TextureFormat::Rgba8UnormSrgb)
+            }
+            Some("unsupported") => (Cow::Borrowed(bytes), TextureFormat::R8Unorm),
+            None => (Cow::Borrowed(bytes), format),
+            Some(value) => panic!("unknown capture fixture {value}"),
         }
     }
 }
