@@ -248,3 +248,10 @@ jobs:
           test "${#manifests[@]}" -eq 1
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           PONG_TEST_VULKAN_ICD="${manifests[0]}" CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-bevy/report.py
+      - name: Report native Swift PongCore coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.native_swift != 'false'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          swift --version
+          python3 -u -B tests/coverage-native-swift/report.py
