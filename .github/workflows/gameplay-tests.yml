@@ -125,9 +125,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
         run: |
-          if ! command -v Xvfb || ! command -v xauth || ! ldconfig -p | grep 'libXtst\.so\.6' >/dev/null; then
+          libs=$(ldconfig -p)
+          if ! command -v Xvfb || ! command -v xauth ||
+             ! grep -F 'libXtst.so.6' <<<"$libs" >/dev/null ||
+             ! grep -F 'libxkbcommon-x11.so.0' <<<"$libs" >/dev/null; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6
+            sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6 libxkbcommon-x11-0
           fi
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 -B tests/coverage-softbuffer/report.py
