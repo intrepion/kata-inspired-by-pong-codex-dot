@@ -236,3 +236,15 @@ jobs:
           test "${#manifests[@]}" -eq 1
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           PONG_TEST_VULKAN_ICD="${manifests[0]}" CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-blue-engine/report.py
+      - name: Report Bevy Linux windowed coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.bevy != 'false'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6 libwayland-dev libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers
+          shopt -s nullglob
+          manifests=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#manifests[@]}" -eq 1
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          PONG_TEST_VULKAN_ICD="${manifests[0]}" CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-bevy/report.py
