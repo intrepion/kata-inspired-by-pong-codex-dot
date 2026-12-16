@@ -67,3 +67,15 @@ jobs:
           trap 'rm -rf -- "$target"' EXIT
           CARGO_TARGET_DIR="$target" cargo +stable build --locked --release --target wasm32-unknown-unknown -p pong-wasm
           node tests/coverage-wasm-browser/report.cjs "$target/wasm32-unknown-unknown/release/pong_wasm.wasm"
+      - name: Report shared web controller coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 tests/coverage-web-ui-common/report.py
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          target=$(mktemp -d "$RUNNER_TEMP/pong-web-common.XXXXXXXX")
+          trap 'rm -rf -- "$target"' EXIT
+          CARGO_TARGET_DIR="$target" cargo +stable check --manifest-path experiments/web-ui-common/Cargo.toml --locked --target wasm32-unknown-unknown
+          printf 'Pong web controller wasm32 typecheck passed.\n'
