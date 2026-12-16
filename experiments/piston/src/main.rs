@@ -533,6 +533,26 @@ mod court_clip_tests {
         draw_scene(graphics::Context::new_viewport(vp),&mut recording,&Game::new(42),[2000,1000]);
         assert!(recording.ellipses.is_empty());
     }
+
+    #[test]
+    fn unscissorable_targets_keep_court_but_skip_ball() {
+        let game = Game::new(42);
+        let full = graphics::Viewport {
+            rect: [0, 0, 1000, 680], draw_size: [1000, 680], window_size: [1000., 680.],
+        };
+        for (context, target) in [
+            (graphics::Context::new_abs(1000., 680.), [1000, 680]),
+            (graphics::Context::new_viewport(full), [1, 1]),
+            (graphics::Context::new_viewport(graphics::Viewport { rect: [0, 1, 1000, 679], ..full }), [1000, 680]),
+            (graphics::Context::new_viewport(graphics::Viewport { rect: [0, 0, 999, 680], ..full }), [1000, 680]),
+            (graphics::Context::new_viewport(graphics::Viewport { rect: [0, 0, 1000, 679], ..full }), [1000, 680]),
+        ] {
+            let mut recording = Recording::default();
+            draw_scene(context, &mut recording, &game, target);
+            assert!(!recording.rectangles.is_empty());
+            assert!(recording.ellipses.is_empty());
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1028,4 +1048,63 @@ fn current_native_focus_can_repair_missing_gain_without_accepting_background_inp
     assert_eq!(game.state,State::Paused);
     input.native_focus_event(&mut game,&mut focused,&space,true,&mut clock,t);
     assert_eq!(game.state,State::Playing);
+}
+
+#[cfg(test)]
+mod checked_piston_contracts {
+    use super::*;
+
+    #[test]
+    fn tied_end_state_uses_neutral_copy_and_return_restarts() {
+        let mut game = Game::new(17);
+        game.scores = [9, 9];
+        game.state = State::Over;
+        assert!(window_title(&game).contains(" | MATCH OVER - Enter to restart | "));
+        assert_eq!(winner_label(&game), None);
+        assert!(winner_cells(&game).is_empty());
+        let mut held = [true; 4];
+        let mut pressed = std::collections::HashSet::new();
+        assert!(key_press(&mut game, &mut held, &mut pressed, Key::Return));
+        assert_eq!(game.state, State::Playing);
+        assert_eq!(game.scores, [0, 0]);
+        assert_eq!(held, [false; 4]);
+    }
+
+    #[test]
+    fn invalid_court_extent_has_no_scissor() {
+        for viewport in [[0., 500.], [900., 0.], [900., f64::NAN], [f64::INFINITY, 500.]] {
+            assert_eq!(court_scissor(viewport, [1600, 900]), None);
+        }
+        assert_eq!(court_scissor([900., 500.], [0, 900]), None);
+        assert_eq!(court_scissor([900., 500.], [1600, 0]), None);
+        assert_eq!(court_scissor([900., 500.], [900, 500]), Some([0, 0, 900, 500]));
+        assert_eq!(court_scissor([1000., 500.], [1, 1]), None);
+    }
+
+    #[test]
+    fn labels_use_default_cells_when_scale_unavailable() {
+        for scale in [-1., 0., f64::NAN, f64::INFINITY] {
+            assert_eq!(small_text_cell(scale), 2.);
+            assert_eq!(score_owner_cells(scale), score_owner_cells(1.));
+        }
+        assert_eq!(small_text_cell(0.01), 8.);
+    }
+
+    #[test]
+    fn movement_pressed_while_paused_does_not_latch_on_resume() {
+        let mut game = Game::new(17);
+        game.start();
+        game.pause();
+        let mut held = [false; 4];
+        let mut pressed = std::collections::HashSet::new();
+        assert!(!key_press(&mut game, &mut held, &mut pressed, Key::Up));
+        assert_eq!(held, [false; 4]);
+        assert!(key_press(&mut game, &mut held, &mut pressed, Key::Return));
+        assert_eq!(game.state, State::Playing);
+        assert!(!key_press(&mut game, &mut held, &mut pressed, Key::Up));
+        assert_eq!(held, [false; 4]);
+        key_release(&mut held, &mut pressed, Key::Up);
+        assert!(!key_press(&mut game, &mut held, &mut pressed, Key::Up));
+        assert_eq!(held, [false, true, false, false]);
+    }
 }
