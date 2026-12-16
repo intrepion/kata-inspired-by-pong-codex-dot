@@ -249,6 +249,8 @@ fn main() -> Result<(), String> {
             });
         }
         canvas.present();
+        #[cfg(test)]
+        event_queue_adapter_test::after_present(&sdl, &app, focused, canvas.window().id());
         // Present-return callback boundary, not a display/GPU completion timestamp.
         if let Some(bench) = &mut benchmark {
             if bench.frame(width, height) {
@@ -579,4 +581,106 @@ mod quick_tap_tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod event_queue_adapter_test {
+    use super::*;
+    use pong_low_level_common::State;
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy)]
+    struct Case { phase: u8, frames: u8, y: f32 }
+    thread_local! {
+        static CASE: Cell<Option<Case>> = const { Cell::new(None) };
+    }
+    pub(super) fn after_present(sdl: &sdl3::Sdl, app: &App, focused: bool, id: u32) {
+        CASE.with(|slot| {
+            let Some(mut case) = slot.get() else { return; };
+            case.frames += 1;
+            assert!(case.frames < 40, "SDL input case stopped making progress");
+            let events = sdl.event().unwrap();
+            let key = |keycode, scancode| {
+                events.push_event(Event::KeyDown {
+                    timestamp: 0, window_id: id, keycode: Some(keycode), scancode: Some(scancode),
+                    keymod: sdl3::keyboard::Mod::NOMOD, repeat: false, which: 0, raw: 0,
+                }).unwrap();
+            };
+            let focus = |win_event| {
+                events.push_event(Event::Window { timestamp: 0, window_id: id, win_event }).unwrap();
+            };
+            match case.phase {
+                0 => {
+                    assert_eq!(app.game.state, State::Ready);
+                    focus(WindowEvent::FocusGained);
+                    key(Keycode::Space, Scancode::Space);
+                }
+                1 => {
+                    assert_eq!(app.game.state, State::Playing);
+                    case.y = app.game.player;
+                    key(Keycode::W, Scancode::W);
+                }
+                2 if app.game.player == case.y => {
+                    slot.set(Some(case));
+                    return;
+                }
+                2 => {
+                    assert!((case.y - app.game.player - 470. / 120.).abs() < 0.001);
+                    case.y = app.game.player;
+                    focus(WindowEvent::FocusLost);
+                    key(Keycode::Space, Scancode::Space);
+                    key(Keycode::R, Scancode::R);
+                    key(Keycode::Escape, Scancode::Escape);
+                }
+                3 => {
+                    assert!(!focused);
+                    assert_eq!(app.game.state, State::Paused);
+                    assert_eq!(app.game.player, case.y);
+                    focus(WindowEvent::FocusGained);
+                    key(Keycode::Space, Scancode::Space);
+                }
+                4 => {
+                    assert!(focused);
+                    assert_eq!(app.game.state, State::Playing);
+                    key(Keycode::R, Scancode::R);
+                }
+                5 => {
+                    assert_eq!(app.game.state, State::Playing);
+                    assert_eq!(app.game.player, pong_low_level_common::H / 2.);
+                    key(Keycode::Escape, Scancode::Escape);
+                }
+                _ => panic!("focused Escape did not exit"),
+            }
+            case.phase += 1;
+            slot.set(Some(case));
+        });
+    }
+
+    #[test]
+    fn an_alias_pressed_while_down_is_held_does_not_queue_a_tail() {
+        let mut app = App::default();
+        app.game.start();
+        let mut gate = MovementGate::default();
+        sample_live(&mut app, &mut gate, [false; 4], [false; 4], false);
+        sample_live(
+            &mut app, &mut gate, [false, false, true, false], [false, false, true, false], false,
+        );
+        assert_eq!(gate.take_axis(), 1.);
+        sample_live(
+            &mut app, &mut gate, [false, false, true, true], [false, false, false, true], false,
+        );
+        assert_eq!(gate.take_axis(), 1.);
+        sample_live(&mut app, &mut gate, [false; 4], [false; 4], false);
+        assert_eq!(gate.take_axis(), 0.);
+    }
+
+    #[test]
+    #[ignore = "requires SDL software offscreen renderer; opt in explicitly"]
+    fn own_event_queue_drives_live_controls_without_os_input() {
+        assert_eq!(std::env::var("SDL_VIDEODRIVER").as_deref(), Ok("offscreen"));
+        assert_eq!(std::env::var("SDL_RENDER_DRIVER").as_deref(), Ok("software"));
+        CASE.with(|slot| slot.set(Some(Case { phase: 0, frames: 0, y: 0. })));
+        super::main().unwrap();
+        CASE.with(|slot| assert_eq!(slot.take().unwrap().phase, 6));
+    }
 }

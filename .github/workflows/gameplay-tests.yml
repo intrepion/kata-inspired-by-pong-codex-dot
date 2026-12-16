@@ -151,3 +151,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends libclang-dev libgl1-mesa-dev libgl1-mesa-dri libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxext-dev xvfb xauth libxtst6
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 -B tests/coverage-raylib/report.py
+      - name: Report SDL3 offscreen coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.sdl3 != 'false'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          libs=$(ldconfig -p)
+          if ! command -v Xvfb || ! command -v xauth || ! pkg-config --exists x11 xext ||
+             ! grep -F 'libXtst.so.6' <<<"$libs" >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6 libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          fi
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-sdl3/report.py

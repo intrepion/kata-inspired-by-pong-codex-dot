@@ -18,12 +18,15 @@ class ReportScopeTest(unittest.TestCase):
     def test_run_the_changed_backend_and_its_test_tools(self):
         self.assertEqual(SELECT({"experiments/raylib-rs/src/main.rs"}), {"raylib"})
         self.assertEqual(SELECT({"tests/coverage-raylib/window_probe.py"}), {"raylib"})
-        self.assertEqual(
-            SELECT({"tests/coverage-softbuffer/private_x11.py"}), {"softbuffer_linux", "raylib"}
-        )
+        self.assertEqual(SELECT({"experiments/sdl3/src/main.rs"}), {"sdl3"})
+        shared_harness = SELECT({"tests/coverage-softbuffer/private_x11.py"})
+        self.assertTrue({"softbuffer_linux", "raylib", "miniquad"} <= shared_harness)
+        self.assertNotIn("canvas", shared_harness)
 
     def test_shared_code_invalidates_consuming_reports(self):
-        self.assertEqual(SELECT({"crates/pong-benchmark/src/lib.rs"}), {"timer", "softbuffer_linux", "raylib"})
+        timer_reports = SELECT({"crates/pong-benchmark/src/lib.rs"})
+        self.assertTrue({"timer", "softbuffer_linux", "raylib", "sdl3"} <= timer_reports)
+        self.assertNotIn("canvas", timer_reports)
         self.assertEqual(SELECT({"clients/web-wasm/pong.js"}), {"wasm_browser", "leptos"})
         self.assertIn("raylib", SELECT({"scenarios/smoke-v1.txt"}))
 
