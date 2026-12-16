@@ -759,6 +759,126 @@ mod tests {
         assert_eq!(s.game.player, 250.0);
     }
     #[test]
+    fn accepted_keys_handle_case_releases_and_repeats_independently() {
+        for (name, expected_up) in [("W", true), ("s", false), ("S", false)] {
+            let mut s = Session::default();
+            assert!(handled_key(name));
+            s.key(name, true, false);
+            s.key("Enter", true, false);
+            s.key(name, true, true);
+            s.tick(0.05);
+            assert_eq!(s.game.player, pong_core::H / 2.);
+            s.key(name, false, false);
+            s.key(name, true, false);
+            s.tick(0.05);
+            assert_eq!(s.game.player < pong_core::H / 2., expected_up);
+            let stopped = s.game.player;
+            s.key(name, false, false);
+            s.tick(0.05);
+            assert_eq!(s.game.player, stopped);
+        }
+        assert!(handled_key("Escape"));
+        assert!(!handled_key("ArrowLeft"));
+    }
+
+    #[test]
+    fn repeated_or_released_action_keys_do_not_pause_or_restart() {
+        let mut s = Session::default();
+        s.key("Enter", false, false);
+        assert_eq!(s.game.state, State::Ready);
+        s.start();
+        s.game.scores = [2, 3];
+        for key in ["Enter", " ", "Escape"] {
+            s.key(key, true, true);
+            s.key(key, false, false);
+            assert_eq!(s.game.state, State::Playing);
+            assert_eq!(s.game.scores, [2, 3]);
+        }
+        s.key("Escape", true, false);
+        assert_eq!(s.game.state, State::Paused);
+    }
+
+    #[test]
+    fn keyboard_and_pointer_cancellation_ignore_unowned_sources() {
+        let mut s = Session::default();
+        s.start();
+        s.movement_button(Direction::Down, 8, true);
+        s.movement_button_cancel(Direction::Down, 99);
+        s.movement_button_key(Direction::Up, "ArrowLeft", true, false);
+        s.movement_button_key(Direction::Up, "Enter", true, true);
+        s.tick(0.05);
+        assert!(s.game.player > pong_core::H / 2.);
+        s.movement_button_cancel(Direction::Down, 8);
+        let stopped = s.game.player;
+        s.tick(0.05);
+        assert_eq!(s.game.player, stopped);
+    }
+
+    #[test]
+    fn invalid_frame_time_leaves_ball_and_pending_movement_intact() {
+        let mut s = Session::default();
+        s.start();
+        s.key("w", true, false);
+        s.key("w", false, false);
+        let before = (s.game.player, s.game.ball.x, s.game.serve);
+        for elapsed in [f64::NAN, f64::INFINITY, -0.1] {
+            s.tick(elapsed);
+            assert_eq!((s.game.player, s.game.ball.x, s.game.serve), before);
+        }
+        s.tick(1. / 120.);
+        assert!(s.game.player < before.0);
+    }
+
+    #[test]
+    fn replay_progress_is_visible_but_download_links_appear_only_on_completion() {
+        let mut s = Session::default();
+        let ordinary = s.svg();
+        assert!(!ordinary.contains("Scripted replay"));
+        s.enable_demo();
+        s.tick(0.05);
+        let active = s.svg();
+        assert!(active.contains("Scripted replay: tick"));
+        assert!(!active.contains("download="));
+        while s.completed_demo_exports().is_none() {
+            s.tick(0.1);
+        }
+        let finished = s.svg();
+        assert!(finished.contains("download=\"telemetry.jsonl\""));
+        assert!(finished.contains("download=\"tick-1440.svg\""));
+    }
+    #[test]
+    fn duplicate_pointer_down_does_not_queue_a_second_tap() {
+        let mut s = Session::default();
+        s.start();
+        s.movement_button(Direction::Up, 14, true);
+        s.tick(1. / 120.);
+        let moved = s.game.player;
+        assert!(moved < pong_core::H / 2.);
+        s.movement_button(Direction::Up, 14, true);
+        s.movement_button(Direction::Up, 14, false);
+        s.tick(1. / 120.);
+        assert_eq!(s.game.player, moved);
+    }
+
+    #[test]
+    fn focused_movement_key_is_ignored_before_play_and_during_scripted_replay() {
+        let mut ready = Session::default();
+        ready.movement_button_key(Direction::Down, "Enter", true, false);
+        ready.start();
+        ready.tick(0.05);
+        assert_eq!(ready.game.player, pong_core::H / 2.);
+
+        let mut live = Session::default();
+        live.enable_demo();
+        let mut untouched = live.clone();
+        live.movement_button_key(Direction::Down, "Enter", true, false);
+        live.tick(0.05);
+        untouched.tick(0.05);
+        assert_eq!(live.svg(), untouched.svg());
+        assert!(live.button_keys.iter().flatten().all(|pressed| !pressed));
+    }
+
+    #[test]
     fn fixed_steps_match() {
         let mut a = Session::default();
         a.start();
