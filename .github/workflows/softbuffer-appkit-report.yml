@@ -1,0 +1,36 @@
+name: Softbuffer AppKit unit report
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/softbuffer-appkit-report.yml'
+      - 'experiments/softbuffer/**'
+      - 'tests/coverage-softbuffer-appkit/**'
+      - 'experiments/low-level-common/**'
+      - 'crates/pong-benchmark/**'
+      - 'crates/pong-core/**'
+      - 'crates/pong-scenario/**'
+      - 'scenarios/**'
+      - 'vendor/softbuffer-0.4.8/**'
+      - 'vendor/objc2-foundation-0.2.2/**'
+
+permissions:
+  contents: read
+
+jobs:
+  appkit-unit-report:
+    runs-on: macos-15
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run headless AppKit event bridge unit tests
+        run: cargo +stable test --locked --manifest-path experiments/softbuffer/Cargo.toml
+      - name: Report Rust AppKit coverage with native replay
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 -B tests/coverage-softbuffer-appkit/report.py
