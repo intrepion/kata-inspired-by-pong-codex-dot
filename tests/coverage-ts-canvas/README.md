@@ -19,3 +19,10 @@ The existing CI tests retain their behavior; this extra diagnostic runs on PRs a
 merges. No release assets, other clients, gameplay source or dependency locks for the app are changed
 by this report. The checks retain defensive branches in the denominator, including unreachable
 initializer functions and user actions disabled in a replay.
+
+The finished replay's duplicate-export guard remains in the reported denominator. The entry
+point schedules one animation frame; each unfinished frame schedules at most one successor, and
+the first finished frame exports once without scheduling a successor. No input callback calls
+the frame function. A second finished-frame invocation is therefore unreachable through the
+shipped browser scheduling path. The test advances the browser clock after completion and verifies
+that exactly one download link exists.
