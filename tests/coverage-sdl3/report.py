@@ -65,10 +65,10 @@ def measure(work, scope):
         env.update(CMAKE=str(wrapper), PONG_TEST_REAL_CMAKE=cmake)
 
 
-    def executable(*args):
+    def executable(*args, link=()):
         records = map(json.loads, output(
             "cargo", TOOLCHAIN, *args, "--locked", "--manifest-path", MANIFEST, *extra,
-            "--message-format=json", env=env).splitlines())
+            "--message-format=json", *link, env=env).splitlines())
         paths = {item["executable"] for item in records
                  if item.get("reason") == "compiler-artifact" and item.get("executable")
                  and item["target"]["name"] == "pong-sdl3"}
@@ -116,7 +116,34 @@ def measure(work, scope):
     if rejected.returncode == 0 or "pong-test-no-such-driver" not in rejected.stderr:
         raise SystemExit("SDL3 did not report an unavailable video backend")
     print("SDL3 rejects an unavailable video backend without opening a window.")
-    binaries = [unit, live]
+    # Preserve the ordinary linked binary before building the error fixture.
+    # Only the isolated Rust app is relinked; installed SDL is never modified.
+    ordinary = work / "pong-sdl3-ordinary"
+    shutil.copy2(live, ordinary)
+    wrapper = work / "sdl-failures.o"
+    compiler = shutil.which("cc")
+    if not compiler:
+        raise SystemExit("A C compiler is needed for the SDL error fixture")
+    subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-c",
+                    Path(__file__).with_name("sdl_failures.c"), "-o", wrapper],
+                   check=True, timeout=30)
+    flags = [f"-Clink-arg={wrapper}"] + [
+        f"-Clink-arg=-Wl,--wrap={symbol}" for symbol in
+        ("SDL_CreateWindowWithProperties", "SDL_RenderFillRect",
+         "SDL_RenderReadPixels", "SDL_ConvertSurface")
+    ]
+    fixture = executable("rustc", "--bin", "pong-sdl3", link=("--", *flags))
+    for failure in ("window", "rectangle", "readback", "convert"):
+        output_dir = work / f"failure-{failure}"
+        args = [fixture, "--scripted-test", "--scripted-captures", output_dir]
+        rejected = subprocess.run(args, env=dict(env, PONG_TEST_SDL_FAILURE=failure), cwd=work,
+                                  capture_output=True, text=True, timeout=20)
+        if rejected.returncode == 0 or f"Pong SDL test fixture: {failure}" not in rejected.stderr:
+            raise SystemExit(f"SDL {failure} did not return the isolated diagnostic: {rejected.stderr}")
+        if list(output_dir.glob("*.png")):
+            raise SystemExit(f"SDL {failure} wrote a frame despite the failure")
+        print(f"SDL3 returned the injected {failure} error without a frame.")
+    binaries = [unit, ordinary, fixture]
     profiles = sorted(work.glob("sdl3-*.profraw"))
     if len(profiles) < 6:
         raise SystemExit("Missing exact profile buffers")
