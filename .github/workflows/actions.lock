@@ -23,6 +23,8 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
     '.github/workflows/softbuffer-appkit-report.yml':
         - 'actions/checkout@v4.4.0'
+    '.github/workflows/swift-coverage-diagnostics.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/verify-lockfile.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
