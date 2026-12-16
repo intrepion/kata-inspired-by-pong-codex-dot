@@ -32,13 +32,20 @@ xcodebuild -project PongNativeSwift.xcodeproj -scheme PongNativeSwiftCoverage \
   -derivedDataPath "$scratch/derived" -resultBundlePath "$scratch/result.xcresult" \
   CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO test | tee "$scratch/test.log"
 xcrun xccov view --report --json "$scratch/result.xcresult" >"$scratch/coverage.json"
-python3 ../../tests/coverage-native-swift/report-ios.py report "$scratch/coverage.json"
+swift test --scratch-path "$scratch/swiftpm" --jobs 3 --enable-code-coverage
+core=$(swift test --scratch-path "$scratch/swiftpm" --show-codecov-path)
+[[ "$core" == "$scratch/swiftpm/"* && -s "$core" ]]
+python3 ../../tests/coverage-native-swift/report-ios.py report "$scratch/coverage.json" "$core"
 
-# Preserve per-line evidence, not just per-target totals. The archive exposes
-# both line and subrange hits; retain both so same-line paths are not conflated.
+# Print locations for whichever authored source files Xcode actually archived.
+xcrun xccov view --archive --file-list "$scratch/result.xcresult" >"$scratch/ui-file-list"
 for source in App/*.swift Sources/PongCore/*.swift; do
-  printf '\nSwift iOS coverage archive: %s\n' "$source"
-  xcrun xccov view --archive --file "$PWD/$source" "$scratch/result.xcresult"
+  if grep -Fxq "$PWD/$source" "$scratch/ui-file-list"; then
+    printf '\nSwift iOS coverage archive: %s\n' "$source"
+    xcrun xccov view --archive --file "$PWD/$source" "$scratch/result.xcresult"
+  else
+    printf 'No iOS archive row for %s\n' "$source"
+  fi
 done
 
 # xccov reports lines only. Attempt an independent LLVM export for authored

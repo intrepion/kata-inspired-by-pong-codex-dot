@@ -1,0 +1,29 @@
+# Deterministic normal inputs found by replaying the unchanged Swift Game.
+# Seed 113, steering offset 22.0, strategy 0; final [7, 0]
+schema 1
+id swift-player-win
+seed 113
+step_hz 120
+end_tick 3698
+report_every 120
+event 0 start
+input 0 17 -1
+input 216 233 1
+input 531 549 1
+input 747 765 -1
+input 1059 1077 1
+input 1275 1293 -1
+input 1589 1594 -1
+input 1805 1810 1
+input 2119 2138 1
+input 2335 2354 -1
+input 2646 2660 1
+input 2862 2876 -1
+input 3168 3187 -1
+input 3384 3403 1
+capture 616
+capture 1232
+capture 1849
+capture 2465
+capture 3081
+capture 3698

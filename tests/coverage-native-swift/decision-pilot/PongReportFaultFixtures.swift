@@ -4,7 +4,11 @@ import Foundation
 enum PongReportFaultFixtures {
     private static let kind = ProcessInfo.processInfo.environment["PONG_TEST_FAILURE_FIXTURE"]
     static func resourceName(_ original: String) -> String {
-        kind == "fixture-missing" ? "pong-coverage-fixture-deliberately-absent" : original
+        switch kind {
+        case "fixture-missing": return "pong-coverage-fixture-deliberately-absent"
+        case "player-winning-replay": return "coverage-winning-replay"
+        default: return original
+        }
     }
 
     static func outputRoot(_ original: URL) -> URL {

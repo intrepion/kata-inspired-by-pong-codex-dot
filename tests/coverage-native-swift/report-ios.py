@@ -46,24 +46,48 @@ def totals(label, rows):
         print(f"{label}: unavailable (no counters)")
 
 
-def report(data):
+def report(data, core_data):
     scope = {str(path.relative_to(PACKAGE)) for parent in ("App", "Sources")
              for path in (PACKAGE / parent).rglob("*.swift")}
     if scope != EXPECTED:
         raise SystemExit(f"Review authored Swift scope: {sorted(scope ^ EXPECTED)}")
-    rows = {}
+    app_files = {name for name in EXPECTED if name.startswith("App/")}
+    core_files = EXPECTED - app_files
+    ui_rows = {}
     for target in data["targets"]:
         for entry in target["files"]:
             name = authored(entry["path"])
             if name not in EXPECTED or not entry["executableLines"]:
                 continue
             count, hit = entry["executableLines"], entry["coveredLines"]
-            if name in rows or not 0 <= hit <= count:
-                raise SystemExit(f"Ambiguous or invalid authored counters: {name}")
-            rows[name] = (hit, count, name)
-    totals("Swift iOS lines", rows.values())
-    if rows.keys() != EXPECTED:
-        raise SystemExit(f"Missing authored line counters: {sorted(EXPECTED - rows.keys())}")
+            if name in ui_rows or not 0 <= hit <= count:
+                raise SystemExit(f"Ambiguous or invalid UI counters: {name}")
+            ui_rows[name] = (hit, count, name)
+    totals("Swift iOS native UI lines", ui_rows.values())
+    if not app_files <= ui_rows.keys():
+        raise SystemExit(f"Missing authored app lines: {sorted(app_files - ui_rows.keys())}")
+
+    # SwiftPM is a separate, fresh test of the exact same three authored core
+    # files. Never add UI/core denominators for overlapping files or treat
+    # missing Xcode rows as success. Use app-only UI plus complete SwiftPM core.
+    if core_data.get("type") != "llvm.coverage.json.export" or len(core_data["data"]) != 1:
+        raise SystemExit("Unexpected SwiftPM coverage export")
+    core_rows = {}
+    for entry in core_data["data"][0]["files"]:
+        name = authored(entry["filename"])
+        if name not in core_files:
+            continue
+        count, hit = [entry["summary"]["lines"][key] for key in ("count", "covered")]
+        if name in core_rows or not 0 <= hit <= count or not count:
+            raise SystemExit(f"Ambiguous or invalid SwiftPM core counters: {name}")
+        if name in ui_rows and count != ui_rows[name][1]:
+            print(f"Different UI/SwiftPM counter layouts for {name}; using SwiftPM core lines only")
+        core_rows[name] = (hit, count, name)
+    totals("Swift hosted SwiftPM core lines", core_rows.values())
+    if core_rows.keys() != core_files:
+        raise SystemExit(f"Missing authored core lines: {sorted(core_files - core_rows.keys())}")
+    totals("Swift authored lines (iOS app + SwiftPM core)",
+           [ui_rows[name] for name in sorted(app_files)] + list(core_rows.values()))
 
 
 def branches(data):
@@ -86,4 +110,7 @@ def branches(data):
 if __name__ == "__main__":
     command = sys.argv[1]
     input_data = json.load(sys.stdin) if command == "simulator" else json.loads(Path(sys.argv[2]).read_text())
-    {"simulator": simulator, "report": report, "branches": branches}[command](input_data)
+    if command == "report":
+        report(input_data, json.loads(Path(sys.argv[3]).read_text()))
+    else:
+        {"simulator": simulator, "branches": branches}[command](input_data)

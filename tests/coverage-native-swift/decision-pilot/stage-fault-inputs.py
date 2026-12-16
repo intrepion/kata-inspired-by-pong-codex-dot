@@ -18,7 +18,11 @@ for old,new in [
     assert s.count(old)==1,old
     s=s.replace(old,new)
 src.write_text(s)
-for name,folder in [("PongReportFaultFixtures.swift", "App"), ("PongProbeFailureUITests.swift", "UITests")]:
+for name,folder in [("PongReportFaultFixtures.swift", "App"), ("PongProbeFailureUITests.swift", "UITests"), ("WinningReplayUITest.swift", "UITests")]:
     path=package/folder/name
     assert not path.exists(),path
     shutil.copyfile(tools/name,path)
+
+fixture = package/"App/Resources/coverage-winning-replay.txt"
+assert not fixture.exists(), fixture
+shutil.copyfile(tools/"winning-replay.txt", fixture)
