@@ -29,3 +29,7 @@ winit = "=0.30.13"
 
 [patch.crates-io]
 objc2-foundation = { path = "../../vendor/objc2-foundation-0.2.2" }
+
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(raw_wgpu_fatal_probe)'] }

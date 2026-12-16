@@ -98,8 +98,12 @@ impl Renderer {
         #[cfg(target_os = "windows")]
         let capture_format_supported = true;
         #[cfg(not(target_os = "windows"))]
+        let capture_format = config.format;
+        #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
+        let capture_format = private_surface_contract::capture_format(capture_format);
+        #[cfg(not(target_os = "windows"))]
         let capture_format_supported = matches!(
-            config.format,
+            capture_format,
             wgpu::TextureFormat::Bgra8Unorm
                 | wgpu::TextureFormat::Bgra8UnormSrgb
                 | wgpu::TextureFormat::Rgba8Unorm
@@ -239,6 +243,16 @@ impl Renderer {
         let acquire_frame = || self.surface.get_current_texture();
         #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
         let acquire_frame = || private_surface_contract::acquire_frame(acquire_frame);
+        // fatal-coverage-fixture:start
+        #[cfg(raw_wgpu_fatal_probe)]
+        let acquire_frame = || {
+            if std::env::var("PONG_WGPU_PRIVATE_FATAL_PROBE").as_deref() == Ok("1") {
+                wgpu::CurrentSurfaceTexture::Validation
+            } else {
+                acquire_frame()
+            }
+        };
+        // fatal-coverage-fixture:end
         let frame = match acquire_frame() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -299,13 +313,18 @@ impl Renderer {
                 .copy(&self.device, &mut encoder, view, &drawable);
         }
         let readback = if capture.is_some() {
-            match self.config.format {
+            let format = self.config.format;
+            #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
+            let format = private_surface_contract::capture_format(format);
+            match format {
                 wgpu::TextureFormat::Rgba8Unorm
                 | wgpu::TextureFormat::Rgba8UnormSrgb
                 | wgpu::TextureFormat::Bgra8Unorm
                 | wgpu::TextureFormat::Bgra8UnormSrgb => {}
                 other => return Err(format!("Capture pixel format unsupported: {other:?}")),
             }
+            #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
+            private_surface_contract::assert_real_capture_format();
             let stride = (self.config.width * 4).div_ceil(256) * 256;
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("app capture readback"),
@@ -344,15 +363,17 @@ impl Renderer {
             buffer.map_async(wgpu::MapMode::Read, .., move |result| {
                 let _ = tx.send(result);
             });
-            self.device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(std::time::Duration::from_secs(5)),
-                })
-                .map_err(|e| e.to_string())?;
-            rx.recv_timeout(std::time::Duration::from_secs(1))
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
+            let polled = self.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(5)),
+            });
+            #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
+            let polled = private_surface_contract::poll_result(polled);
+            polled.map_err(|e| e.to_string())?;
+            let received = rx.recv_timeout(std::time::Duration::from_secs(1));
+            #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
+            let received = private_surface_contract::callback_result(received);
+            received.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             let bytes = buffer.get_mapped_range(..).map_err(|e| e.to_string())?;
             let bgra = matches!(
                 self.config.format,
@@ -450,6 +471,96 @@ mod private_surface_contract {
             },
             None => real(),
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ReadbackFault {
+        PollTimeout,
+        CallbackTimeout,
+        Mapping,
+    }
+
+    thread_local! {
+        static UNSUPPORTED_CAPTURE_FORMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static READBACK_FAULT: std::cell::Cell<Option<ReadbackFault>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn capture_format(actual: wgpu::TextureFormat) -> wgpu::TextureFormat {
+        if UNSUPPORTED_CAPTURE_FORMAT.get() { wgpu::TextureFormat::Rgba16Float } else { actual }
+    }
+
+    pub(super) fn assert_real_capture_format() {
+        assert!(!UNSUPPORTED_CAPTURE_FORMAT.get(), "synthetic texture formats must never reach the copy");
+    }
+
+    pub(super) fn poll_result(real: Result<wgpu::PollStatus, wgpu::PollError>) -> Result<wgpu::PollStatus, wgpu::PollError> {
+        // Only substitute after the actual GPU has returned from a successful poll.
+        if real.is_ok() && READBACK_FAULT.get() == Some(ReadbackFault::PollTimeout) {
+            READBACK_FAULT.set(None);
+            Err(wgpu::PollError::Timeout)
+        } else {
+            real
+        }
+    }
+
+    type MappingReply = Result<Result<(), wgpu::BufferAsyncError>, std::sync::mpsc::RecvTimeoutError>;
+    pub(super) fn callback_result(real: MappingReply) -> MappingReply {
+        if !matches!(real, Ok(Ok(()))) {
+            return real;
+        }
+        // The real callback ran and completed. Only vary what the consumer receives.
+        match READBACK_FAULT.take() {
+            Some(ReadbackFault::CallbackTimeout) => Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            Some(ReadbackFault::Mapping) => Ok(Err(wgpu::BufferAsyncError)),
+            None => real,
+            _ => panic!("poll fault must have been consumed before receiving the callback"),
+        }
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn capture_readback_errors_do_not_write_png_and_the_next_capture_succeeds() {
+        assert!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Arc::new(event_loop.create_window(
+            Window::default_attributes().with_title("Raw wgpu private readback check")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        UNSUPPORTED_CAPTURE_FORMAT.set(true);
+        let rejected = pollster::block_on(Renderer::new(window.clone(), false));
+        assert!(!rejected.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
+        drop(rejected);
+        UNSUPPORTED_CAPTURE_FORMAT.set(false);
+        let mut renderer = pollster::block_on(Renderer::new(window, false));
+        assert!(renderer.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
+        let game = Game::new(21);
+        let path = std::path::Path::new("failed-readback.png");
+        UNSUPPORTED_CAPTURE_FORMAT.set(true);
+        assert_eq!(renderer.render(&game, Some(path)).unwrap_err(), "Capture pixel format unsupported: Rgba16Float");
+        UNSUPPORTED_CAPTURE_FORMAT.set(false);
+        assert!(!path.exists());
+        let (width, height) = renderer.dimensions();
+        for (fault, expected) in [
+            (ReadbackFault::PollTimeout, wgpu::PollError::Timeout.to_string()),
+            (ReadbackFault::CallbackTimeout, std::sync::mpsc::RecvTimeoutError::Timeout.to_string()),
+            (ReadbackFault::Mapping, wgpu::BufferAsyncError.to_string()),
+        ] {
+            // Discarded acquired frames are not presented. Use a fresh
+            // configuration for each independent failure case.
+            renderer.resize(width, height).unwrap();
+            READBACK_FAULT.set(Some(fault));
+            assert_eq!(renderer.render(&game, Some(path)).unwrap_err(), expected);
+            assert!(READBACK_FAULT.get().is_none());
+            assert!(!path.exists());
+        }
+        renderer.resize(width, height).unwrap();
+        let recovered = std::path::Path::new("successful-readback.png");
+        assert!(renderer.render(&game, Some(recovered)).unwrap());
+        assert!(std::fs::read(recovered).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]
