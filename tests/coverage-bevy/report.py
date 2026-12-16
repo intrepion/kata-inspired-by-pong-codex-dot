@@ -1,4 +1,6 @@
 """Report authored Bevy Linux code with private Linux windowed renderer checks (isolated software ICD)."""
+import argparse
+import hashlib
 import json
 import math
 import os
@@ -9,6 +11,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'coverage-softbuffer'))
 from private_x11 import display
+from startup_window import check_normal_startup
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "clients/bevy/Cargo.toml"
@@ -39,14 +42,23 @@ def authored_test_lines():
             r"^#\[cfg\(test\)\]\n(?:mod [a-z_]+ \{|fn [^\n]+ \{)\n[\s\S]*?^}\s*$", source, re.M))
         if len(modules) + 1 != source.count("#[cfg(test)]"):
             raise SystemExit(f"Unexpected inline test scope: {path.name}")
+        fixtures = list(re.finditer(
+            r'^([ \t]*)#\[cfg\((?:all\(target_os = "windows", )?pong_bevy_coverage_fixture[^\n]*\n'
+            r'(?:[ \t]*let [^\n]*;\n|[\s\S]*?^\1\}\s*?$)', source, re.M,
+        ))
+        if len(fixtures) != source.count("#[cfg(pong_bevy_coverage_fixture)]") + source.count(
+            '#[cfg(all(target_os = "windows", pong_bevy_coverage_fixture))]'
+        ):
+            raise SystemExit("Unexpected Bevy coverage-only fixture")
+        modules.extend(fixtures)
         excluded[path] = {
             n for match in modules for n in range(source[:match.start()].count("\n") + 1,
-                                                   source[:match.end()].count("\n") + 1)
+                                                   source[:match.end() - 1].count("\n") + 2)
         }
     return excluded
 
 
-def measure(work, excluded, source_snapshot):
+def measure(work, excluded, source_snapshot, counter_output=None):
     # Scope instrumentation to the authored crate. Exporting large
     # dependency mappings adds counters unrelated to this report and LLVM
     # can flag mismatches in inline/generic dependency instantiations.
@@ -140,6 +152,7 @@ def measure(work, excluded, source_snapshot):
         if not data["samples"] or data["metric"] != "frame_callback_interval_ms":
             raise SystemExit("Bevy callback timer failed to report")
         print("Bevy windowed timer completed (no performance figures reported).")
+        check_normal_startup(live, xenv, work)
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()
                 if line.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
@@ -154,7 +167,7 @@ def measure(work, excluded, source_snapshot):
     lines, branches, seen_sources = {}, {}, set()
     # Test instantiations of generic graphics functions may not share the
     # executable's profile hash. Export each mapping with only its own data.
-    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 2)):
+    for label, executable, minimum_runs in (("unit", unit, 1), ("window", live, 3)):
         profiles = sorted(work.glob(f"{label}-*.profraw"))
         if len(profiles) < minimum_runs:
             raise SystemExit(f"Missing exact profiles for {label}")
@@ -186,6 +199,18 @@ def measure(work, excluded, source_snapshot):
         raise SystemExit("One or more authored sources have no counters")
     if any(file.read_bytes() != content for file, content in source_snapshot.items()):
         raise SystemExit("Source changed during measurement; discard the report")
+    if counter_output is not None:
+        source, = SOURCES
+        repo_path = source.relative_to(ROOT).as_posix()
+        original = subprocess.check_output(["git", "show", "HEAD:" + repo_path], cwd=ROOT)
+        if original != source_snapshot[source]:
+            raise SystemExit("Counter export requires the exact committed authored source")
+        data = dict(head=output("git", "rev-parse", "HEAD").strip(),
+                    scope="Bevy authored Linux windowed", source_sha256=hashlib.sha256(original).hexdigest(),
+                    lines=[(n, hit) for (_, n), hit in sorted(lines.items())],
+                    branches=[(*key[1:], hit) for key, hit in sorted(branches.items())])
+        with counter_output.open("x") as stream:
+            json.dump(data, stream, separators=(",", ":"))
     for label, counters in (("lines", lines), ("branches", branches)):
         if not counters:
             raise SystemExit(f"Missing authored {label} counters")
@@ -198,7 +223,10 @@ def measure(work, excluded, source_snapshot):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--counter-output", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pong-bevy-coverage-") as scratch:
         inputs = SOURCES | {MANIFEST.parent / "src/presentation_tests.rs"}
         before = {file: file.read_bytes() for file in inputs}
-        measure(Path(scratch), authored_test_lines(), before)
+        measure(Path(scratch), authored_test_lines(), before, args.counter_output)

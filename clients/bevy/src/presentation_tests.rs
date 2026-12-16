@@ -250,3 +250,121 @@ fn benchmark_does_not_start_sampling_without_a_drawable_window() {
     app.update();
     assert!(app.world().resource::<Benchmark>().frames.is_some());
 }
+
+#[test]
+fn enter_resumes_without_restarting_the_paused_match() {
+    let mut game = Game::new(42);
+    game.start();
+    game.scores = [1, 3];
+    game.pause();
+    let mut gate = MovementGate::default();
+    assert!(apply_live_actions(&mut game, &mut gate, false, true, false));
+    assert_eq!(game.state, State::Playing);
+    assert_eq!(game.scores, [1, 3]);
+}
+
+#[test]
+fn nonplaying_frame_discards_time_and_queued_taps_without_a_transition() {
+    for state in [State::Ready, State::Paused, State::Over] {
+        let mut game = Game::new(42);
+        game.state = state;
+        let position = game.player;
+        let mut clock = 0.05;
+        let mut pending = [true, false, true, false];
+        advance_live_frame(&mut game, &mut clock, false, 0.1, [true; 4], &mut pending);
+        assert_eq!(game.state, state);
+        assert_eq!(game.player, position);
+        assert_eq!(clock, 0.);
+        assert_eq!(pending, [false; 4]);
+    }
+}
+
+#[test]
+fn resizing_keeps_perspective_projection_unchanged() {
+    let mut app = App::new();
+    app.insert_resource(Match(Game::new(42))).add_systems(Update, present);
+    let window = app.world_mut().spawn((
+        PrimaryWindow,
+        Window { resolution: (800, 400).into(), ..default() },
+    )).id();
+    let camera = app.world_mut().spawn(Projection::Perspective(bevy::camera::PerspectiveProjection {
+        fov: 0.65, near: 0.2, far: 25., ..default()
+    })).id();
+    app.update();
+    app.world_mut().get_mut::<Window>(window).unwrap().resolution.set_physical_resolution(1200, 600);
+    app.update();
+    let Projection::Perspective(actual) = app.world().get::<Projection>(camera).unwrap() else {
+        panic!("resizing changed the projection type");
+    };
+    assert_eq!((actual.fov, actual.near, actual.far), (0.65, 0.2, 25.));
+}
+
+#[test]
+fn completed_benchmark_does_not_resample_a_drawable_window() {
+    let mut app = App::new();
+    app.insert_resource(Benchmark {
+        enabled: true,
+        frames: None,
+        done: true,
+        scenario: Default::default(),
+    })
+    .add_message::<AppExit>()
+    .add_systems(Update, sample_benchmark);
+    app.world_mut().spawn((PrimaryWindow, Window::default()));
+    app.update();
+    assert!(app.world().resource::<Benchmark>().frames.is_none());
+}
+
+#[test]
+fn capture_rejects_infinite_viewport_coordinates() {
+    let mut camera = capture_camera();
+    let transform = GlobalTransform::default();
+    camera.computed.clip_from_view = Mat4::from_scale(Vec3::new(f32::MAX, 2. / 720., 1.));
+    let ndc = camera.world_to_ndc(&transform, Vec3::new(-320., 210., 0.)).unwrap();
+    assert!(ndc.x.is_infinite());
+    assert!(CaptureProjection::snapshot(&camera, &transform).is_none());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_first_checkpoint_requests_the_projection_probe_only_once() {
+    use std::path::PathBuf;
+    let output = PathBuf::from("private-bevy-test-do-not-write");
+    let mut demo = Demo::new(Some(output.clone()));
+    let mut game = Game::new(pong_scenario::SEED);
+    for _ in 0..30 {
+        if demo.tick() == 120 { break; }
+        demo.advance(&mut game, 0.1);
+    }
+    assert_eq!(demo.tick(), 120);
+    let mut app = App::new();
+    app.insert_resource(Replay { demo: Some(demo), pending: None, first_probe: None })
+        .add_message::<AppExit>()
+        .add_systems(Update, capture_demo);
+    app.update();
+    let first = output.join("tick-0120.png");
+    let replay = app.world().resource::<Replay>();
+    let probe = replay.first_probe.as_ref().unwrap();
+    assert_eq!(probe.path, first);
+    assert!(probe.needs_request && probe.attempts == 0 && probe.projection.is_none());
+    assert_eq!(replay.pending.as_ref().unwrap().0, first);
+    // Complete the first checkpoint in test state; the next actual scenario
+    // checkpoint should schedule the ordinary screenshot component instead.
+    {
+        let mut replay = app.world_mut().resource_mut::<Replay>();
+        replay.pending = None;
+        replay.first_probe = None;
+        let demo = replay.demo.as_mut().unwrap();
+        for _ in 0..30 {
+            if demo.tick() == 240 { break; }
+            demo.advance(&mut game, 0.1);
+        }
+        assert_eq!(demo.tick(), 240);
+    }
+    app.update();
+    let world = app.world_mut();
+    assert!(world.resource::<Replay>().first_probe.is_none());
+    assert_eq!(world.resource::<Replay>().pending.as_ref().unwrap().0, output.join("tick-0240.png"));
+    assert_eq!(world.query_filtered::<Entity, With<Screenshot>>().iter(world).count(), 1);
+    assert!(!output.exists());
+}
