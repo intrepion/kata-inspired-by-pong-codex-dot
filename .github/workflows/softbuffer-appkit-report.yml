@@ -34,3 +34,19 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           python3 -B tests/coverage-softbuffer-appkit/report.py
+
+  windows-source-report:
+    name: Softbuffer Windows source report
+    runs-on: windows-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - name: Report Windows Winit coverage with native replay
+        shell: pwsh
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/coverage-softbuffer-appkit/windows_report.py

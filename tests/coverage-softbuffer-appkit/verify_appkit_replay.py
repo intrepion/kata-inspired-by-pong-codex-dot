@@ -9,19 +9,19 @@ import tempfile
 EXPECTED = (120, 240, 480, 600, 1320, 1440)
 
 
-def main(binary):
+def verify_replay(binary, label, *, env=None, cwd=None):
     with tempfile.TemporaryDirectory(prefix="pong-appkit-replay-") as temp:
         frames = Path(temp) / "frames"
         run = subprocess.run(
             [Path(binary).resolve(), "--scripted-test", "--scripted-captures", frames],
-            stdout=subprocess.PIPE, text=True, timeout=35, check=True,
+            stdout=subprocess.PIPE, text=True, timeout=35, check=True, env=env, cwd=cwd,
         )
         events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
         if len(events) != 13 or events[-1]["tick"] != 1440 or not events[-1]["finished"]:
-            raise AssertionError("AppKit did not finish the 13-state scripted replay")
+            raise AssertionError(f"{label} did not finish the 13-state scripted replay")
         candidates = sorted(frames.glob("tick-*.png"))
         if [p.name for p in candidates] != [f"tick-{tick:04}.png" for tick in EXPECTED]:
-            raise AssertionError("AppKit did not export the six expected game frames")
+            raise AssertionError(f"{label} did not export the six expected game frames")
         hashes, sizes = set(), set()
         for file in candidates:
             data = file.read_bytes()
@@ -35,10 +35,10 @@ def main(binary):
             sizes.add(dimensions)
         if len(hashes) != len(EXPECTED) or len(sizes) != 1:
             raise AssertionError("Replay did not render six distinct, consistently sized frames")
-        print("AppKit native replay verified: 13 telemetry states and six app-owned frames.")
+        print(f"{label} native replay verified: 13 telemetry states and six app-owned frames.")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Usage: verify_appkit_replay.py COMPILED_APP")
-    main(sys.argv[1])
+    verify_replay(sys.argv[1], "AppKit")
