@@ -961,3 +961,154 @@ mod quick_tap_tests {
     }
 
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod renderer_adapter_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    #[test]
+    #[ignore = "run only in an authenticated private X11 test display"]
+    fn renderer_dispatches_local_control_and_focus_callbacks() {
+        assert_eq!(
+            std::env::var("PONG_MINIQUAD_PRIVATE_DISPLAY").ok(),
+            std::env::var("DISPLAY").ok(),
+            "use the authenticated private-display runner"
+        );
+        assert!(std::env::var_os("PONG_MINIQUAD_PRIVATE_DISPLAY").is_some());
+        let checked = Arc::new(AtomicBool::new(false));
+        let result = checked.clone();
+        struct Check {
+            app: App,
+            done: Arc<AtomicBool>,
+        }
+        impl EventHandler for Check {
+            fn update(&mut self) {
+                if self.done.load(Ordering::SeqCst) {
+                    return;
+                }
+                let app = &mut self.app;
+                let mods = KeyMods::default();
+                app.trace_input = true;
+                app.key_down_event(KeyCode::Enter, mods, false);
+                assert_eq!(app.game.state, State::Playing);
+                let initial = app.game.player;
+                app.key_down_event(KeyCode::W, mods, false);
+                app.last = Instant::now() - std::time::Duration::from_millis(30);
+                app.update();
+                assert!(app.game.player < initial);
+                app.key_up_event(KeyCode::W, mods);
+                let released = app.game.player;
+                app.last = Instant::now() - std::time::Duration::from_millis(30);
+                app.update();
+                assert_eq!(app.game.player, released);
+                app.window_minimized_event();
+                assert_eq!(app.game.state, State::Paused);
+                app.key_down_event(KeyCode::Space, mods, false);
+                assert_eq!(app.game.state, State::Paused);
+                app.window_restored_event();
+                app.key_down_event(KeyCode::Space, mods, false);
+                assert_eq!(app.game.state, State::Playing);
+                app.mouse_button_down_event(MouseButton::Left, 0.0, 0.0);
+                app.draw();
+                app.trace_input = false;
+                app.key_up_event(KeyCode::Up, mods);
+                app.mouse_button_down_event(MouseButton::Left, 0.0, 0.0);
+                app.benchmarking = true;
+                let mut expected = Game::new(pong_scenario::SEED);
+                while !app.scenario.finished() {
+                    app.scenario.advance(&mut expected);
+                }
+                app.last = Instant::now() - std::time::Duration::from_millis(25);
+                app.update();
+                assert!(app.scenario.tick() > 0 && app.scenario.tick() < 5);
+                let tick = app.scenario.tick();
+                app.key_down_event(KeyCode::Enter, mods, false);
+                app.window_minimized_event();
+                app.window_restored_event();
+                assert_eq!(app.scenario.tick(), tick);
+                app.benchmarking = false;
+
+                // A scripted replay owns its game state and clock, even if the
+                // platform sends a restart or minimizes/restores the window.
+                app.demo = Some(pong_scenario::Demo::new(None));
+                let mut replay = Game::new(pong_scenario::SEED);
+                app.demo.as_mut().unwrap().advance(&mut replay, 0.10);
+                let scripted_tick = app.demo.as_ref().unwrap().tick();
+                assert!(scripted_tick > 0);
+                let then = Instant::now() - std::time::Duration::from_secs(1);
+                app.last = then;
+                app.acc = 0.25;
+                app.key_down_event(KeyCode::R, mods, false);
+                app.window_minimized_event();
+                app.window_restored_event();
+                assert_eq!(app.demo.as_ref().unwrap().tick(), scripted_tick);
+                assert_eq!(app.game.state, State::Playing);
+                assert_eq!(app.last, then);
+                assert_eq!(app.acc, 0.25);
+                app.demo = None;
+
+                app.key_down_event(KeyCode::Escape, mods, false);
+                self.done.store(true, Ordering::SeqCst);
+                window::order_quit();
+            }
+            fn draw(&mut self) {}
+        }
+        miniquad::start(
+            conf::Conf {
+                window_title: "Pong app-only adapter test".into(),
+                ..Default::default()
+            },
+            move || {
+                Box::new(Check {
+                    app: App::new(false),
+                    done: result,
+                })
+            },
+        );
+        assert!(checked.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod checked_hud_scale {
+    use super::*;
+
+    #[test]
+    fn invalid_surface_scales_keep_the_normal_cell_size() {
+        for scale in [0., -1., f32::NAN, f32::INFINITY] {
+            assert_eq!(hud_cell(scale, 2., 5.), 2.);
+        }
+        assert_eq!(hud_cell(0.1, 2., 5.), 5.);
+        assert_eq!(hud_cell(1., 2., 5.), 2.);
+    }
+}
+
+
+#[cfg(test)]
+mod mixed_direction_tests {
+    use super::*;
+
+    #[test]
+    fn a_tapped_direction_cancels_held_opposite_aliases_for_one_step() {
+        for (held, tapped, held_axis) in [
+            (KeyCode::W, KeyCode::S, -1.),
+            (KeyCode::Up, KeyCode::Down, -1.),
+            (KeyCode::S, KeyCode::W, 1.),
+            (KeyCode::Down, KeyCode::Up, 1.),
+        ] {
+            let mut input = MovementInput::default();
+            input.key(held, true);
+            assert_eq!(input.step_axis(), held_axis);
+            input.key(tapped, true);
+            input.key(tapped, false);
+            assert_eq!(input.step_axis(), 0.);
+            assert_eq!(input.step_axis(), held_axis);
+            input.key(held, false);
+            assert_eq!(input.step_axis(), 0.);
+        }
+    }
+}
