@@ -9,7 +9,8 @@ final class WinningReplayUITest: XCTestCase {
         app.launch()
         let status = app.staticTexts["replay-status"]
         XCTAssertTrue(status.waitForExistence(timeout: 15))
-        let finished = NSPredicate(format: "label == %@", "Replay complete: 3698 ticks, 6 PNG frames")
+        // An odd last tick ends within a two-step update without losing its PNG.
+        let finished = NSPredicate(format: "label == %@", "Replay complete: 3699 ticks, 6 PNG frames")
         expectation(for: finished, evaluatedWith: status)
         waitForExpectations(timeout: 80)
         XCTAssertTrue(app.staticTexts["You win!"].exists)
