@@ -1,4 +1,6 @@
 """Report authored Ash Linux code with private software-Vulkan renderer checks."""
+import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,9 +46,10 @@ def authored_test_lines():
             r'|let families = private_vulkan_contract::queue_families\(families\)'
             r'|let supports_present = \|\| private_vulkan_contract::present_support\(supports_present\)'
             r'|private_vulkan_contract::assert_real_format_before_native_call\(\)'
-            r'|let size = ash_key_contracts::fixture_extent\(size\));$',
+            r'|let size = ash_key_contracts::fixture_extent\(size\)'
+            r'|let create_surface = \|\| private_vulkan_contract::surface_creation\(create_surface\));$',
             source, re.M))
-        if len(seams) != (18 if path.name == "renderer.rs" else 1) or len(seams) != source.count(
+        if len(seams) != (19 if path.name == "renderer.rs" else 1) or len(seams) != source.count(
                 '#[cfg(all(target_os = "linux", test))]'):
             raise SystemExit(f"Unexpected test-only failure fixtures: {path.name}")
         excluded[path] = {
@@ -59,7 +62,7 @@ def authored_test_lines():
     return excluded
 
 
-def measure(work, excluded, source_snapshot):
+def measure(work, excluded, source_snapshot, counter_output):
     # Scope instrumentation to the authored crate. Exporting large
     # dependency mappings adds counters unrelated to this report and LLVM
     # can flag mismatches in inline/generic dependency instantiations.
@@ -123,7 +126,7 @@ def measure(work, excluded, source_snapshot):
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::partial_initialization_failures_can_reopen_and_render"],
                        cwd=work, env=renderer_env, timeout=30, check=True)
-        print("Ash recovered and rendered after six partial Vulkan initialization failures.")
+        print("Ash recovered and rendered after seven Vulkan initialization failures including surface creation.")
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::surface_rejection_does_not_leave_a_stale_swapchain_or_block_recovery"],
                        cwd=work, env=renderer_env, timeout=20, check=True)
@@ -247,8 +250,26 @@ def measure(work, excluded, source_snapshot):
         if missed:
             print(f"Uncovered authored {label}: {missed}")
 
+    if counter_output is not None:
+        payload = {
+            "scope": "ash-authored-linux",
+            "head": output("git", "rev-parse", "HEAD").strip(),
+            "source_sha256": {
+                path.name: hashlib.sha256(content).hexdigest()
+                for path, content in sorted(source_snapshot.items())
+            },
+            "lines": [(*loc, hit) for loc, hit in sorted(lines.items())],
+            "branches": [(*loc, hit) for loc, hit in sorted(branches.items())],
+        }
+        with counter_output.open("x") as receipt:
+            json.dump(payload, receipt, sort_keys=True)
+            receipt.write("\n")
+
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--counter-output", type=Path, help="Write exact authored counters to a new JSON file")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pong-ash-coverage-") as scratch:
         before = {file: file.read_bytes() for file in SOURCES}
-        measure(Path(scratch), authored_test_lines(), before)
+        measure(Path(scratch), authored_test_lines(), before, args.counter_output)

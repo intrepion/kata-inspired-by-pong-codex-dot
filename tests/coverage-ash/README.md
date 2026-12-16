@@ -38,3 +38,25 @@ Pressing Space with the game already Playing calls the synchronous
 Playing-to-Paused transition, so that postcondition's false outcome cannot
 occur. The report retains those counters. It does not exempt the platform's
 real surface-creation failure or the portability-subset device branch.
+
+For the macOS-only Vulkan path, build the example `private_metal_coverage`
+with branch instrumentation and run it with
+`PONG_ASH_PRIVATE_METAL_COVERAGE=1`, a known MoltenVK loader/ICD, and a private
+profile destination. Use LLVM profile tools matching the compiler and inspect
+`renderer.rs` for the AppKit layer, Metal surface creation, and the outcome
+enabling the portability-subset extension. The check runs on the program's
+main thread and creates one non-activating, unshown AppKit window. It neither
+sends input nor presents or records frames. Do not report its scoped
+constructor evidence as full macOS UI coverage.
+
+Winit 0.30.13's macOS window delegate returns an AppKit raw window handle
+when it has a view; with no handle, the preceding fallible handle call
+returns first. This leaves the defensive non-AppKit match arm outside
+normal macOS winit calls. The protective arm and the defensive input guards
+stay in source and in any emitted coverage counters.
+
+`report.py --counter-output <new-file>` saves Linux counter identities with
+the exact commit and source hashes. Cross-platform comparison must first
+verify matching source hashes, then combine only identical authored counter
+locations. Keep target-specific locations in the combined denominator and
+do not add or average platform percentages.
