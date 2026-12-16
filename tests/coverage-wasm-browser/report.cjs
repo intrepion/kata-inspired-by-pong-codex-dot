@@ -201,6 +201,25 @@ async function browserCases(browser, origin, realFiles) {
             assert.equal(await page.locator("button:disabled").count(),4);
             await page.keyboard.press("r");
             await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
+            await advance(250);
+            await state("Playing");
+            const beforeDemoActions=await paddle();
+            assert.ok(beforeDemoActions>0 && beforeDemoActions<205,
+                      "the scripted paddle is moving before exercising disabled handlers");
+            await page.evaluate(()=>{
+                // Browser clicks on disabled buttons are suppressed. Call the registered
+                // handlers too: the application must not accept stale/synthetic callbacks.
+                document.querySelector("#start").onclick(new MouseEvent("click"));
+                document.querySelector("#pause").onclick(new MouseEvent("click"));
+                document.querySelector("#up").onpointerdown(new PointerEvent("pointerdown",
+                    {pointerId:1024, pointerType:"touch", bubbles:true}));
+            });
+            await advance(40);
+            await state("Playing");
+            assert.ok(await paddle()<=beforeDemoActions,
+                      "replay continues in the same direction instead of restarting");
+            assert.deepEqual(errors,[]);
+            console.log("PASS scripted replay ignores disabled-action handlers");
             await advance(14500);
             const evidence=await page.evaluate(()=>({
                 finished:window.pongDemo.finished,
