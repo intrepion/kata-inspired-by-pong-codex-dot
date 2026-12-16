@@ -809,3 +809,33 @@ mod frame_and_queue_edges {
         assert_eq!(accumulator, 0.);
     }
 }
+
+#[cfg(test)]
+mod checked_reacquired_focus_actions {
+    use super::*;
+
+    #[test]
+    fn queued_press_without_a_held_key_is_not_rearmed_on_focus_return() {
+        let mut gate = ActionGate::default();
+        let mut press = [false; 5];
+        press[0] = true;
+        gate.on_focus_loss();
+        assert_eq!(gate.sample([false; 5], press), [false; 5]);
+        assert_eq!(gate.sample([false; 5], press), [false; 5]);
+        assert_eq!(gate.sample([false; 5], [false; 5]), [false; 5]);
+        assert_eq!(gate.sample([false; 5], press), press);
+    }
+
+    #[test]
+    fn previously_suppressed_queued_tap_requires_a_fresh_press() {
+        let mut game = Game::new(42);
+        game.start();
+        let mut gate = MovementGate { was_playing: true, suppressed: [true, false, false, false], ..Default::default() };
+        let pressed = [true, false, false, false];
+        gate.sample_live(&mut game, [false; 4], pressed, false);
+        assert_eq!(gate.next_axis(), 0.);
+        gate.sample_live(&mut game, [false; 4], pressed, false);
+        assert_eq!(gate.next_axis(), -1.);
+        assert_eq!(gate.next_axis(), 0.);
+    }
+}

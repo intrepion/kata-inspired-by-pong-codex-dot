@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from window_probe import app, benchmark_contract, connection, display, find_window, live, replay_abort
+from window_probe import app, benchmark_contract, connection, display, find_window, live, replay_abort, window_manager_close
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/raylib-rs/Cargo.toml"
@@ -50,6 +50,7 @@ def measure(work, last):
     with display(work) as (xenv, _server):
         xenv = dict(xenv, LLVM_PROFILE_FILE=env["LLVM_PROFILE_FILE"], LIBGL_ALWAYS_SOFTWARE="1")
         live(binary, xenv, work)
+        window_manager_close(binary, xenv, work)
         frames = work / "frames"
         with connection(xenv) as x:
             assert not x.children()
