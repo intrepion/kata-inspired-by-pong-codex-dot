@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+from window_fixture import check_window_events
+
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/softbuffer/Cargo.toml"
@@ -22,10 +24,10 @@ def measure(work):
                LLVM_PROFILE_FILE=str(work / "appkit-%p-%m.profraw"),
                CARGO_INCREMENTAL="0", RUSTFLAGS="-C instrument-coverage -Z coverage-options=branch")
 
-    def executable(*params):
+    def executable(*params, build_env=env):
         records = map(json.loads, output(
             "cargo", TOOLCHAIN, *params, "--locked", "--manifest-path", MANIFEST,
-            "--message-format=json", env=env).splitlines())
+            "--message-format=json", env=build_env).splitlines())
         paths = {item["executable"] for item in records
                  if item.get("reason") == "compiler-artifact" and item.get("executable")
                  and item["target"]["name"] == "pong-softbuffer"}
@@ -44,15 +46,16 @@ def measure(work):
     if not (sample["metric"] == "frame_callback_interval_ms" and sample["samples"] > 0):
         raise SystemExit("AppKit timer did not report completed callback sampling")
     print("AppKit callback timer contract passed (no performance figures reported).")
+    fixture = check_window_events(executable, work, SOURCE.with_name("appkit_host.m"), env)
     profiles = sorted(work.glob("appkit-*.profraw"))
-    if len(profiles) < 3:
-        raise SystemExit("Missing AppKit unit, replay or timer profile")
+    if len(profiles) < 5:
+        raise SystemExit("Missing AppKit unit, replay, timer or window fixture profile")
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()
                 if line.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
     profile = work / "appkit.profdata"
     output(llvm / "llvm-profdata", "merge", "-sparse", *profiles, "-o", profile)
-    args = (live, f"--object={unit}", f"-instr-profile={profile}", SOURCE)
+    args = (live, f"--object={unit}", f"--object={fixture}", f"-instr-profile={profile}", SOURCE)
     src = SOURCE.read_text().splitlines()
     cutoff = src.index("#[cfg(test)]") + 1
     module = src[cutoff:]
