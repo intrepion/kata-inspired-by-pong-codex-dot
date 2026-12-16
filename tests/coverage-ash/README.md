@@ -18,3 +18,9 @@ unpresented benchmark frame.
 All fixture inputs are compiled out of ordinary builds, and only fixture code
 is omitted from the authored counters. This Linux measurement does not verify
 Windows graphics drivers or the macOS Metal surface.
+
+Fallback tests hide selected extensions and only pass extent, format, and
+image counts that the actual test surface supports to Vulkan. The missing
+memory-type case checks that no allocation happens after rejection. The
+clipping test compares app-owned PNGs with the ball beyond each tested edge
+against a centered positive control while the game is Playing.
