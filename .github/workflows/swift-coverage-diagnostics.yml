@@ -1,0 +1,36 @@
+name: Swift coverage diagnostics
+on:
+  pull_request:
+    paths:
+      - 'experiments/native-swift/**'
+      - 'tests/coverage-native-swift/**'
+      - '.github/workflows/swift-coverage-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  simulator-diagnostics:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned XcodeGen
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/xcodegen-2.46.0.zip"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --retry 3 \
+            -o "$archive" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          printf '%s  %s\n' '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806' "$archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/xcodegen-2.46.0"
+      - name: Report uninstrumented Swift iOS source coverage
+        continue-on-error: true
+        working-directory: experiments/native-swift
+        run: bash ../../tests/coverage-native-swift/report-ios.sh
+      - name: Observe selected Swift app decisions in an isolated copy
+        if: always() && !cancelled()
+        continue-on-error: true
+        run: bash tests/coverage-native-swift/decision-pilot/report-app-decisions-hosted.sh

@@ -1,0 +1,39 @@
+// Test fault *inputs* only, installed into a private simulator copy by the coverage harness.
+import Foundation
+
+enum PongReportFaultFixtures {
+    private static let kind = ProcessInfo.processInfo.environment["PONG_TEST_FAILURE_FIXTURE"]
+    static func resourceName(_ original: String) -> String {
+        kind == "fixture-missing" ? "pong-coverage-fixture-deliberately-absent" : original
+    }
+
+    static func outputRoot(_ original: URL) -> URL {
+        guard kind == "output-parent-file" else { return original }
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            preconditionFailure("No simulator caches directory for test fixture")
+        }
+        let file = caches.appendingPathComponent("pong-coverage-parent-file-" + UUID().uuidString)
+        do {
+            try Data("coverage fixture".utf8).write(to: file, options: .withoutOverwriting)
+        } catch {
+            preconditionFailure("Cannot create coverage parent-file fixture: \(error)")
+        }
+        print("PONG_FAULT_FIXTURE_READY output-parent-file")
+        return file
+    }
+
+    static func prepareCapture(_ output: URL?) {
+        guard kind == "capture-output-moved" else { return }
+        guard let output, output.lastPathComponent.hasPrefix("replay-") else {
+            preconditionFailure("Coverage fixture expects an owned replay directory")
+        }
+        let sibling = output.deletingLastPathComponent().appendingPathComponent(
+            "pong-coverage-displaced-" + UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.moveItem(at: output, to: sibling)
+        } catch {
+            preconditionFailure("Cannot move owned replay directory for coverage fixture: \(error)")
+        }
+        print("PONG_FAULT_FIXTURE_READY capture-output-moved")
+    }
+}
