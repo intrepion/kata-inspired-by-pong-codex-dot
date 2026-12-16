@@ -398,3 +398,53 @@ mod state_tests {
         assert_eq!(status_code(&game), 0.);
     }
 }
+
+#[cfg(test)]
+mod diagnostic_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn adapter_labels_escape_quotes_backslashes_and_control_characters() {
+        assert_eq!(
+            json_string("GPU \"X\"\\driver\n\t\u{0000} ✓"),
+            "\"GPU \\\"X\\\"\\\\driver\\u000a\\u0009\\u0000 ✓\""
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "linux", not(feature = "linux-opengl-probe")))]
+mod private_surface_contract {
+    use super::*;
+    use winit::{dpi::LogicalSize, event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn zero_extent_preserves_surface_and_missing_copy_source_leaves_no_capture() {
+        assert!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Arc::new(event_loop.create_window(
+            Window::default_attributes().with_title("Raw wgpu private surface check")
+                .with_inner_size(LogicalSize::new(900., 500.)),
+        ).unwrap());
+        let mut renderer = pollster::block_on(Renderer::new(window, false));
+        let (width, height) = renderer.dimensions();
+        renderer.resize(0, height).unwrap();
+        renderer.resize(width, 0).unwrap();
+        assert_eq!(renderer.dimensions(), (width, height));
+        let usage = renderer.config.usage;
+        assert!(usage.contains(wgpu::TextureUsages::COPY_SRC));
+        renderer.config.usage.remove(wgpu::TextureUsages::COPY_SRC);
+        let game = Game::new(21);
+        let output = std::path::Path::new("unavailable-copy-src.png");
+        assert!(!output.exists());
+        let error = renderer.render(&game, Some(output)).unwrap_err();
+        assert_eq!(error, "Surface does not support app-owned RGBA8/BGRA8 COPY_SRC capture");
+        assert!(!output.exists());
+        renderer.config.usage = usage;
+        assert!(renderer.render(&game, None).unwrap());
+    }
+}
