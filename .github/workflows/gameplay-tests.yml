@@ -154,13 +154,10 @@ jobs:
       - name: Report SDL3 offscreen coverage
         if: github.event_name == 'pull_request' && steps.report_scope.outputs.sdl3 != 'false'
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
-          libs=$(ldconfig -p)
-          if ! command -v Xvfb || ! command -v xauth || ! pkg-config --exists x11 xext ||
-             ! grep -F 'libXtst.so.6' <<<"$libs" >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6 libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-          fi
+          # Provision all X11 development headers selected by the locked SDL source.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-sdl3/report.py
