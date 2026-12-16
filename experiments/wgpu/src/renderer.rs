@@ -236,7 +236,10 @@ impl Renderer {
         ];
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
-        let frame = match self.surface.get_current_texture() {
+        let acquire_frame = || self.surface.get_current_texture();
+        #[cfg(all(target_os = "linux", test, not(feature = "linux-opengl-probe")))]
+        let acquire_frame = || private_surface_contract::acquire_frame(acquire_frame);
+        let frame = match acquire_frame() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
@@ -417,6 +420,145 @@ mod private_surface_contract {
     use super::*;
     use winit::{dpi::LogicalSize, event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
 
+    #[derive(Clone, Copy)]
+    enum SurfaceStatus {
+        Lost,
+        Outdated,
+        Timeout,
+        Occluded,
+        Validation,
+        Suboptimal,
+    }
+
+    thread_local! {
+        static SURFACE_STATUS: std::cell::Cell<Option<SurfaceStatus>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn acquire_frame(real: impl FnOnce() -> wgpu::CurrentSurfaceTexture) -> wgpu::CurrentSurfaceTexture {
+        use wgpu::CurrentSurfaceTexture::*;
+        match SURFACE_STATUS.take() {
+            // Do not acquire an image when simulating failure.
+            Some(SurfaceStatus::Lost) => Lost,
+            Some(SurfaceStatus::Outdated) => Outdated,
+            Some(SurfaceStatus::Timeout) => Timeout,
+            Some(SurfaceStatus::Occluded) => Occluded,
+            Some(SurfaceStatus::Validation) => Validation,
+            // Preserve the ownership of the real acquired frame.
+            Some(SurfaceStatus::Suboptimal) => match real() {
+                Success(frame) | Suboptimal(frame) => Suboptimal(frame),
+                _ => panic!("expected an actual frame for the suboptimal success probe"),
+            },
+            None => real(),
+        }
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    #[allow(deprecated)]
+    fn failed_acquisitions_never_emit_stale_capture_and_the_next_frame_recovers() {
+        assert!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Arc::new(event_loop.create_window(
+            Window::default_attributes().with_title("Raw wgpu private acquisition check")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        let mut renderer = pollster::block_on(Renderer::new(window, false));
+        let game = Game::new(21);
+        let path = std::path::Path::new("unavailable-surface-acquisition.png");
+        assert!(renderer.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
+        for status in [SurfaceStatus::Lost, SurfaceStatus::Outdated, SurfaceStatus::Timeout, SurfaceStatus::Occluded] {
+            SURFACE_STATUS.set(Some(status));
+            assert!(!renderer.render(&game, None).unwrap());
+            SURFACE_STATUS.set(Some(status));
+            assert_eq!(renderer.render(&game, Some(path)).unwrap_err(), "Capture target temporarily unavailable");
+            assert!(!path.exists(), "no stale frame may be written on failed acquisition");
+            assert!(renderer.render(&game, None).unwrap());
+        }
+        SURFACE_STATUS.set(Some(SurfaceStatus::Validation));
+        assert_eq!(renderer.render(&game, None).unwrap_err(), "Surface validation failed");
+        SURFACE_STATUS.set(Some(SurfaceStatus::Suboptimal));
+        assert!(renderer.render(&game, None).unwrap());
+        assert!(SURFACE_STATUS.get().is_none());
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn frontend_skips_missing_frame_then_exits_on_fatal_validation() {
+        use crate::{App, MovementInput};
+        use std::time::Instant;
+        use winit::{application::ApplicationHandler, dpi::PhysicalSize, event::WindowEvent,
+                    event_loop::ActiveEventLoop, window::WindowId};
+        struct Probe {
+            app: App,
+            checked: bool,
+        }
+        impl ApplicationHandler for Probe {
+            fn resumed(&mut self, active: &ActiveEventLoop) {
+                self.app.resumed(active);
+                let owned = self.app.window.as_ref().unwrap();
+                let id = owned.id();
+                self.app.resumed(active);
+                assert_eq!(self.app.window.as_ref().unwrap().id(), id);
+                self.app.window.as_ref().unwrap().request_redraw();
+            }
+            fn window_event(&mut self, active: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+                if !matches!(event, WindowEvent::RedrawRequested) {
+                    return;
+                }
+                assert!(!self.checked);
+                let app = &mut self.app;
+                let owned = app.window.take().unwrap();
+                assert_eq!(owned.id(), id);
+                let renderer = app.renderer.take().unwrap();
+                app.about_to_wait(active);
+                app.window_event(active, id, WindowEvent::RedrawRequested);
+                let size = owned.inner_size();
+                app.window = Some(owned);
+                app.window_event(active, id, WindowEvent::Resized(size));
+                let before = renderer.dimensions();
+                app.renderer = Some(renderer);
+                for extent in [PhysicalSize::new(0, size.height), PhysicalSize::new(size.width, 0)] {
+                    app.window_event(active, id, WindowEvent::Resized(extent));
+                    assert_eq!(app.renderer.as_ref().unwrap().dimensions(), before);
+                }
+                while !app.scenario.finished() {
+                    app.scenario.advance(&mut app.game);
+                }
+                app.acc = 1.0 / 120.0;
+                app.window_event(active, id, WindowEvent::Focused(false));
+                SURFACE_STATUS.set(Some(SurfaceStatus::Timeout));
+                app.window_event(active, id, WindowEvent::RedrawRequested);
+                assert!(!active.exiting() && !app.failed);
+                assert!(!app.scenario.finished());
+                assert!(app.benchmark.is_none(), "failed frame must not start the callback sampler");
+                app.window_event(active, id, WindowEvent::RedrawRequested);
+                assert!(app.benchmark.is_some());
+                SURFACE_STATUS.set(Some(SurfaceStatus::Validation));
+                app.window_event(active, id, WindowEvent::RedrawRequested);
+                assert!(app.failed && active.exiting(), "fatal renderer errors must stop the frontend");
+                self.checked = true;
+            }
+        }
+        assert!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let mut probe = Probe {
+            app: App {
+                focused: false, benchmarking: true, benchmark: None, scenario: Default::default(),
+                window: None, renderer: None, game: Game::new(pong_scenario::SEED),
+                demo: None, movement: MovementInput::default(), last: Instant::now(), acc: 0.0, failed: false,
+            },
+            checked: false,
+        };
+        event_loop.run_app(&mut probe).unwrap();
+        assert!(probe.checked && probe.app.failed);
+    }
+
     #[test]
     #[ignore = "run only on the isolated X11 display with software Vulkan"]
     #[allow(deprecated)]
@@ -446,5 +588,38 @@ mod private_surface_contract {
         assert!(!output.exists());
         renderer.config.usage = usage;
         assert!(renderer.render(&game, None).unwrap());
+    }
+}
+
+
+#[cfg(all(test, target_os = "linux", feature = "linux-opengl-probe"))]
+mod private_gl_contract {
+    use super::*;
+    use winit::{dpi::LogicalSize, event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software OpenGL"]
+    #[allow(deprecated)]
+    fn app_owned_gl_capture_survives_surface_without_copy_source() {
+        assert!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY").is_some());
+        assert_eq!(std::env::var_os("WGPU_TEST_PRIVATE_DISPLAY"), std::env::var_os("DISPLAY"));
+        assert_eq!(std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref(), Ok("1"));
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event_loop = builder.build().unwrap();
+        let window = Arc::new(event_loop.create_window(
+            Window::default_attributes().with_title("Raw wgpu private GL capture")
+                .with_inner_size(LogicalSize::new(480., 300.)),
+        ).unwrap());
+        let mut renderer = pollster::block_on(Renderer::new(window, false));
+        renderer.config.usage.remove(wgpu::TextureUsages::COPY_SRC);
+        renderer.surface.configure(&renderer.device, &renderer.config);
+        let path = std::path::Path::new("gl-intermediate-capture.png");
+        assert!(!path.exists());
+        assert!(renderer.render(&Game::new(21), Some(path)).unwrap());
+        let png = std::fs::read(path).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() >= 24);
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), renderer.config.width);
+        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), renderer.config.height);
     }
 }

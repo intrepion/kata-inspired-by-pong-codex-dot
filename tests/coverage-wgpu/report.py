@@ -1,4 +1,6 @@
 """Report authored raw wgpu Linux code with private software-Vulkan renderer checks."""
+import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'coverage-softbuffer'))
 from private_x11 import display
-from window_probe import guarded_timer, live as live_controls
+from window_probe import guarded_timer, live as live_controls, scripted_with_ignored_keys
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/wgpu/Cargo.toml"
@@ -33,10 +35,19 @@ def authored_test_lines():
             n for match in modules for n in range(source[:match.start()].count("\n") + 1,
                                                    source[:match.end()].count("\n") + 1)
         }
+        seams = list(re.finditer(
+            r'^        #\[cfg\(all\(target_os = "linux", test, not\(feature = "linux-opengl-probe"\)\)\)\]\n'
+            r'        let acquire_frame = \|\| private_surface_contract::acquire_frame\(acquire_frame\);$',
+            source, re.M))
+        if len(seams) != (1 if path.name == "renderer.rs" else 0):
+            raise SystemExit(f"Unexpected raw wgpu test-only acquisition fixture: {path.name}")
+        for match in seams:
+            start = source[:match.start()].count("\n") + 1
+            excluded[path].update((start, start + 1))
     return excluded
 
 
-def measure(work, excluded, source_snapshot):
+def measure(work, excluded, source_snapshot, opengl, counter_output):
     # Scope instrumentation to the authored crate. Exporting large
     # dependency mappings adds counters unrelated to this report and LLVM
     # can flag mismatches in inline/generic dependency instantiations.
@@ -62,17 +73,22 @@ def measure(work, excluded, source_snapshot):
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     runtime = work / "runtime"
     runtime.mkdir(mode=0o700)
-    icd_name = os.environ.get("PONG_TEST_VULKAN_ICD")
-    if not icd_name:
-        raise SystemExit("Set PONG_TEST_VULKAN_ICD to a specific software Vulkan manifest")
-    icd = Path(icd_name).resolve(strict=True)
-    details = json.loads(icd.read_text())
-    if "lvp" not in Path(details["ICD"]["library_path"]).name:
-        raise SystemExit("The Vulkan manifest does not name Mesa lavapipe")
+    driver_env = {"WGPU_BACKEND": "gl", "LIBGL_ALWAYS_SOFTWARE": "1"} if opengl else {}
+    if not opengl:
+        icd_name = os.environ.get("PONG_TEST_VULKAN_ICD")
+        if not icd_name:
+            raise SystemExit("Set PONG_TEST_VULKAN_ICD to a specific software Vulkan manifest")
+        icd = Path(icd_name).resolve(strict=True)
+        details = json.loads(icd.read_text())
+        if "lvp" not in Path(details["ICD"]["library_path"]).name:
+            raise SystemExit("The Vulkan manifest does not name Mesa lavapipe")
+        driver_env = {"VK_DRIVER_FILES": str(icd), "VK_ICD_FILENAMES": str(icd),
+                      "VK_LOADER_LAYERS_DISABLE": "~implicit~", "WGPU_BACKEND": "vulkan"}
+    features = ("--features", "linux-opengl-probe") if opengl else ()
 
     def executable(*args):
         records = map(json.loads, output(
-            "cargo", TOOLCHAIN, *args, "--locked", "--manifest-path", MANIFEST,
+            "cargo", TOOLCHAIN, *args, *features, "--locked", "--manifest-path", MANIFEST,
             "--message-format=json", env=env).splitlines())
         paths = {item["executable"] for item in records
                  if item.get("reason") == "compiler-artifact" and item.get("executable")
@@ -86,25 +102,37 @@ def measure(work, excluded, source_snapshot):
     subprocess.run([unit], check=True, timeout=45, cwd=ROOT, env=env)
     with display(work) as (xenv, _):
         xenv = dict(xenv, LLVM_PROFILE_FILE=str(work / "window-%p-%m.profraw"),
-                    VK_DRIVER_FILES=str(icd), VK_ICD_FILENAMES=str(icd),
-                    VK_LOADER_LAYERS_DISABLE="~implicit~", WGPU_BACKEND="vulkan",
-                    XDG_RUNTIME_DIR=str(runtime), PONG_WGPU_REPORT_BACKEND="1")
+                    XDG_RUNTIME_DIR=str(runtime), PONG_WGPU_REPORT_BACKEND="1", **driver_env)
         for key in ("VK_ADD_DRIVER_FILES", "VK_INSTANCE_LAYERS", "VK_LAYER_PATH",
                     "VK_ADD_LAYER_PATH", "WGPU_ADAPTER_NAME", "WGPU_POWER_PREF"):
             xenv.pop(key, None)
         renderer_env = dict(xenv, LLVM_PROFILE_FILE=env["LLVM_PROFILE_FILE"],
                             WGPU_TEST_PRIVATE_DISPLAY=xenv["DISPLAY"])
-        subprocess.run([unit, "--ignored", "--exact",
-                        "renderer::private_surface_contract::zero_extent_preserves_surface_and_missing_copy_source_leaves_no_capture"],
-                       cwd=work, env=renderer_env, timeout=25, check=True)
+        if opengl:
+            subprocess.run([unit, "--ignored", "--exact",
+                            "renderer::private_gl_contract::app_owned_gl_capture_survives_surface_without_copy_source"],
+                           cwd=work, env=renderer_env, timeout=25, check=True)
+            print("Raw wgpu OpenGL captured through an app-owned intermediate without surface COPY_SRC.")
+        else:
+            subprocess.run([unit, "--ignored", "--exact",
+                            "renderer::private_surface_contract::zero_extent_preserves_surface_and_missing_copy_source_leaves_no_capture"],
+                           cwd=work, env=renderer_env, timeout=25, check=True)
+            subprocess.run([unit, "--ignored", "--exact",
+                            "renderer::private_surface_contract::failed_acquisitions_never_emit_stale_capture_and_the_next_frame_recovers"],
+                           cwd=work, env=renderer_env, timeout=25, check=True)
+            print("Raw wgpu rejects stale captures after missing frames and recovers to a real present.")
+            subprocess.run([unit, "--ignored", "--exact",
+                            "renderer::private_surface_contract::frontend_skips_missing_frame_then_exits_on_fatal_validation"],
+                           cwd=work, env=renderer_env, timeout=25, check=True)
+            print("Raw wgpu frontend skipped an unpresented frame, resumed sampling, and exited on fatal validation.")
         live_controls(live, xenv, work)
         frames = work / "frames"
-        result = output(live, "--scripted-test", "--scripted-captures", frames,
-                        env=xenv, stderr=subprocess.STDOUT, timeout=44)
-        if not any("PONG_WGPU_LINUX_ADAPTER backend=Vulkan device_type=Cpu" in row
+        result = scripted_with_ignored_keys(live, xenv, work, frames)
+        needed_backend = "Gl" if opengl else "Vulkan"
+        if not any(f"PONG_WGPU_LINUX_ADAPTER backend={needed_backend} device_type=Cpu" in row
                    for row in result.splitlines()):
-            raise SystemExit("Expected a CPU-only Vulkan adapter")
-        print("Raw wgpu software Vulkan adapter verified.")
+            raise SystemExit(f"Expected a CPU-only {needed_backend} adapter")
+        print(f"Raw wgpu software {'OpenGL' if opengl else 'Vulkan'} adapter verified.")
         rows = [json.loads(line) for line in result.splitlines() if line.startswith("{")]
         if len(rows) != 13 or rows[-1]["tick"] != 1440 or not rows[-1]["finished"]:
             raise SystemExit("Incomplete Raw wgpu replay")
@@ -120,13 +148,15 @@ def measure(work, excluded, source_snapshot):
             if tuple(int.from_bytes(header[i:i+4], "big") for i in (16, 20)) != (900, 500):
                 raise SystemExit(f"Unexpected replay PNG size: {frame.name}")
         print("Raw wgpu replay verified: 13 telemetry states and six app-owned frames.")
-        result = guarded_timer(live, xenv, work)
-        data, = [json.loads(row.removeprefix("PONG_BENCHMARK "))
-                 for row in result.splitlines() if row.startswith("PONG_BENCHMARK ")]
-        if (not data["samples"] or data["metric"] != "frame_callback_interval_ms"
-                or not data["resized"]):
-            raise SystemExit("Raw wgpu callback timer failed to report")
-        print("Raw wgpu guarded timer handled action keys, focus and resize (no performance figures reported).")
+        print("Raw wgpu replay ignored native Escape, Return, restart and Space input.")
+        if not opengl:
+            result = guarded_timer(live, xenv, work)
+            data, = [json.loads(row.removeprefix("PONG_BENCHMARK "))
+                     for row in result.splitlines() if row.startswith("PONG_BENCHMARK ")]
+            if (not data["samples"] or data["metric"] != "frame_callback_interval_ms"
+                    or not data["resized"]):
+                raise SystemExit("Raw wgpu callback timer failed to report")
+            print("Raw wgpu guarded timer handled action keys, focus and resize (no performance figures reported).")
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()
                 if line.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
@@ -179,12 +209,32 @@ def measure(work, excluded, source_snapshot):
         missed = [loc for loc, hit in sorted(counters.items()) if not hit]
         count = len(counters)
         covered = count - len(missed)
-        print(f"Pong raw wgpu Linux authored {label}: {covered}/{count} ({covered / count:.2%})")
+        scope = "Linux OpenGL" if opengl else "Linux"
+        print(f"Pong raw wgpu {scope} authored {label}: {covered}/{count} ({covered / count:.2%})")
         if missed:
             print(f"Uncovered authored {label}: {missed}")
 
+    if counter_output is not None:
+        payload = {
+            "scope": "raw-wgpu-authored-linux-" + ("opengl" if opengl else "vulkan"),
+            "head": output("git", "rev-parse", "HEAD").strip(),
+            "source_sha256": {
+                path.name: hashlib.sha256(content).hexdigest()
+                for path, content in sorted(source_snapshot.items())
+            },
+            "lines": [(*loc, hit) for loc, hit in sorted(lines.items())],
+            "branches": [(*loc, hit) for loc, hit in sorted(branches.items())],
+        }
+        with counter_output.open("x") as receipt:
+            json.dump(payload, receipt, sort_keys=True)
+            receipt.write("\n")
+
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--opengl", action="store_true", help="Measure the optional software OpenGL build")
+    parser.add_argument("--counter-output", type=Path, help="Write exact authored counters to a new JSON file")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pong-raw-wgpu-coverage-") as scratch:
         before = {file: file.read_bytes() for file in SOURCES}
-        measure(Path(scratch), authored_test_lines(), before)
+        measure(Path(scratch), authored_test_lines(), before, args.opengl, args.counter_output)
