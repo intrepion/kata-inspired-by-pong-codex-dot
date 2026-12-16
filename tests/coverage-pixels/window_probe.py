@@ -60,12 +60,15 @@ def find_window(x, proc):
     return window
 
 
-@contextmanager
 def held(x, window, sym):
+    return held_code(x, window, x.x.XKeysymToKeycode(x.handle, sym))
+
+
+@contextmanager
+def held_code(x, window, code):
     focused, revert = C.c_ulong(), C.c_int()
     assert x.x.XGetInputFocus(x.handle, C.byref(focused), C.byref(revert))
     assert focused.value == window and x.title(window).startswith(TITLE)
-    code = x.x.XKeysymToKeycode(x.handle, sym)
     assert code and x.fake_key(x.handle, code, 1, 0)
     x.x.XSync(x.handle, 0)
     try:
@@ -152,6 +155,11 @@ def live(binary, env, work):
             time.sleep(0.18)
             tap(x, window, 0xFF0D)  # Return starts.
             until(lambda: x.title(window), lambda title: " | Playing | " in title)
+            # X11 keycode 248 (evdev 240) maps to PhysicalKey::Unidentified
+            # in the pinned Winit. The test-owned client must ignore it.
+            with held_code(x, window, 248):
+                time.sleep(0.085)
+            assert " | Playing | " in x.title(window)
             with held(x, window, ord("w")):
                 try:
                     until(lambda: paddle_position(x, window), lambda y: y is not None and y < initial - 20)
@@ -230,4 +238,19 @@ def guarded_timer(binary, env, work):
             time.sleep(0.40)
             resize(x, window, (1080, 600))
             assert proc.wait(timeout=40) == 0
+        return log.read_text()
+
+def guarded_replay(binary, env, work, frames):
+    with connection(env) as x:
+        assert not x.children(), "Expected an empty display"
+        with app(binary, env, work, "scripted", "--scripted-test", "--scripted-captures", frames) as (proc, log):
+            window = find_window(x, proc)
+            until(lambda: "SCRIPTED" in x.title(window))
+            x.focus(window)
+            tap(x, window, 0xFF1B)  # Would close the ordinary window.
+            tap(x, window, ord("r"))
+            x.focus(x.root)
+            time.sleep(0.12)
+            x.focus(window)
+            assert proc.wait(timeout=38) == 0
         return log.read_text()

@@ -244,7 +244,10 @@ impl ApplicationHandler for App {
                             .collect();
                         pong_scenario::Demo::save_rgb(&path, &rgb, W as u32, H as u32);
                     }
-                    if operation_failed(&mut self.failed, "Render", p.render()) {
+                    let rendered = p.render();
+                    #[cfg(all(test, target_os = "linux"))]
+                    let rendered = window_fault_tests::render_result(rendered);
+                    if operation_failed(&mut self.failed, "Render", rendered) {
                         e.exit();
                         return;
                     }
@@ -963,5 +966,73 @@ mod mixed_input_contract {
             movement.step(&mut game);
             assert_eq!(game.player, position);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod window_fault_tests {
+    use super::*;
+    use std::cell::Cell;
+    use winit::{dpi::PhysicalSize, platform::x11::EventLoopBuilderExtX11};
+
+    thread_local! { static FAIL_RENDER: Cell<bool> = const { Cell::new(false) }; }
+
+    pub(super) fn render_result(result: Result<(), pixels::Error>) -> Result<(), pixels::Error> {
+        if FAIL_RENDER.with(Cell::get) && result.is_ok() {
+            Err(pixels::Error::Validation)
+        } else {
+            result
+        }
+    }
+
+    struct Probe(App, bool);
+
+    impl ApplicationHandler for Probe {
+        fn resumed(&mut self, e: &ActiveEventLoop) {
+            let id = WindowId::dummy();
+            self.0.about_to_wait(e);
+            self.0.window_event(e, id, WindowEvent::RedrawRequested);
+            self.0.window_event(e, id, WindowEvent::Resized(PhysicalSize::new(350, 250)));
+            assert!(self.0.window.is_none() && self.0.pixels.is_none() && !self.0.failed);
+            self.0.resumed(e);
+            let first = self.0.window.clone().expect("owned test window");
+            self.0.resumed(e);
+            assert!(Arc::ptr_eq(&first, self.0.window.as_ref().unwrap()));
+            for size in [PhysicalSize::new(0, 250), PhysicalSize::new(350, 0)] {
+                self.0.window_event(e, first.id(), WindowEvent::Resized(size));
+                assert!(!self.0.failed);
+            }
+            if self.1 {
+                FAIL_RENDER.with(|armed| armed.set(true));
+                self.0.window_event(e, first.id(), WindowEvent::RedrawRequested);
+                FAIL_RENDER.with(|armed| armed.set(false));
+            } else {
+                self.0.window_event(e, first.id(), WindowEvent::Resized(PhysicalSize::new(u32::MAX, 1)));
+            }
+            assert!(self.0.failed);
+        }
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+
+    #[test]
+    #[ignore = "requires the coverage report's isolated X11/Vulkan session"]
+    fn owned_window_failures_stop_the_event_loop() {
+        let mut builder = EventLoop::builder();
+        builder.with_x11().with_any_thread(true);
+        let event = builder.build().unwrap();
+        let render = match std::env::var("PONG_PIXELS_REPORT_FAULT").as_deref() {
+            Ok("render") => true,
+            Ok("resize") => false,
+            _ => panic!("explicit resize or render test mode required"),
+        };
+        let mut probe = Probe(App {
+            failed: false, focused: false, window: None, pixels: None,
+            game: Game::new(pong_scenario::SEED), demo: None, benchmarking: false,
+            benchmark: None, scenario: pong_scenario::Scenario::default(),
+            movement: MovementInput::default(), last: Instant::now(), acc: 0.0,
+        }, render);
+        event.run_app(&mut probe).unwrap();
+        assert_eq!(exit_status(probe.0.failed), std::process::ExitCode::FAILURE);
+        println!("Pixels window fault exited after {} error.", if render { "render" } else { "resize" });
     }
 }
