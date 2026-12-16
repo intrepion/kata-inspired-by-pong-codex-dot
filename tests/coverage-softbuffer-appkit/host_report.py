@@ -1,5 +1,6 @@
 """Measure the production Objective-C bridge with Apple Clang's coverage tools."""
 import json
+import signal
 from pathlib import Path
 import subprocess
 
@@ -17,8 +18,19 @@ def measure_native_host(work, env):
     )
     subprocess.run([native], cwd=work, env=dict(env, LLVM_PROFILE_FILE=str(raw)),
                    check=True, timeout=20)
-    subprocess.run(["/usr/bin/xcrun", "llvm-profdata", "merge", "-sparse", raw, "-o", profile],
-                   check=True, timeout=20)
+    # Darwin continuous profiling flushes branch counters through the deliberate
+    # abort, without a signal handler changing the production teardown path.
+    failure_raw = work / "appkit-host-off-main.profraw"
+    failure = subprocess.run(
+        ["/bin/bash", "-c", 'ulimit -c 0; exec "$@"', "off-main",
+         native, "--off-main-teardown"], cwd=work,
+        env=dict(env, LLVM_PROFILE_FILE=str(failure_raw) + "%c"), timeout=15,
+    )
+    if failure.returncode != -signal.SIGABRT or not failure_raw.is_file():
+        raise SystemExit(f"Off-main AppKit teardown failed to prove native abort: {failure.returncode}")
+    print("Objective-C AppKit verified that off-main teardown aborts.")
+    subprocess.run(["/usr/bin/xcrun", "llvm-profdata", "merge", "-sparse",
+                    raw, failure_raw, "-o", profile], check=True, timeout=20)
     files = json.loads(subprocess.check_output(
         ["/usr/bin/xcrun", "llvm-cov", "export", native, f"-instr-profile={profile}", source],
         text=True, timeout=20,
