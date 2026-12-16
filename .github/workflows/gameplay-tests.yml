@@ -200,3 +200,12 @@ jobs:
           test "${#manifests[@]}" -eq 1
           rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
           PONG_TEST_VULKAN_ICD="${manifests[0]}" CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-pixels/report.py
+      - name: Report Bracket-lib Linux OpenGL coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.bracket_lib != 'false'
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libxtst6 libxkbcommon-x11-0 libgl1 libglx-mesa0 libgl1-mesa-dri libfreetype-dev libfontconfig-dev libxrandr2 libxcursor1 libxi6
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-bracket-lib/report.py
