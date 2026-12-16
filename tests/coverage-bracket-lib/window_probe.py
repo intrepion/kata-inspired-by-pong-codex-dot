@@ -47,10 +47,11 @@ def app(binary, env, work, label, *args):
                     proc.wait(timeout=4)
 
 
-def find_window(x, proc):
+def find_window(x, proc, log):
     def find():
         if proc.poll() is not None:
-            raise AssertionError("Bracket-lib exited before its test window was ready")
+            details = log.read_text(errors="replace")[-4500:]
+            raise AssertionError(f"Bracket-lib exited ({proc.returncode}) before the test window was ready:\n{details}")
         windows = [w for w in x.children() if x.title(w).startswith(TITLE)]
         assert len(windows) <= 1
         return windows[0] if windows else None
@@ -133,8 +134,8 @@ def paddle_position(x, window):
 def live(binary, env, work):
     with connection(env) as x:
         assert not x.children(), "Expected a fresh display before launching Bracket-lib"
-        with app(binary, env, work, "live") as (proc, _):
-            window = find_window(x, proc)
+        with app(binary, env, work, "live") as (proc, log):
+            window = find_window(x, proc, log)
             initial = until(lambda: paddle_position(x, window))
             # Let the initial FocusIn/FocusOut events settle before the first
             # press so the startup action cannot share a focus-loss frame.
@@ -164,8 +165,8 @@ def live(binary, env, work):
             with held(x, window, 0xFF1B):
                 assert proc.wait(timeout=5) == 0
         assert not x.children(), "The first fixed window must have closed"
-        with app(binary, env, work, "window-close") as (proc, _):
-            window = find_window(x, proc)
+        with app(binary, env, work, "window-close") as (proc, log):
+            window = find_window(x, proc, log)
             close_window(x, window)
             assert proc.wait(timeout=5) == 0
     print("Bracket-lib private X11: movement/release, focus pause/resume, restart, Escape and window close passed (fixed window).")
