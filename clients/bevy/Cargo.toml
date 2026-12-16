@@ -10,3 +10,6 @@ pong-benchmark = { path = "../../crates/pong-benchmark" }
 pong-scenario = { path = "../../crates/pong-scenario" }
 pong-core = { path = "../../crates/pong-core" }
 bevy = { version = "0.20.1", default-features = false, features = ["std", "png", "default_app", "bevy_winit", "2d_bevy_render", "multi_threaded", "x11", "wayland"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pong_bevy_coverage_fixture)"] }

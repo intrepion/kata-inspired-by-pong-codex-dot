@@ -95,7 +95,7 @@ fn main() {
             settings::{Backends, WgpuSettings},
             RenderPlugin,
         };
-        plugins.set(RenderPlugin {
+        let renderer = RenderPlugin {
             synchronous_pipeline_compilation: demo.as_ref().is_some_and(Demo::captures_enabled),
             render_creation: WgpuSettings {
                 backends: Some(Backends::from_env().unwrap_or(Backends::DX12)),
@@ -103,7 +103,15 @@ fn main() {
             }
             .into(),
             ..default()
-        })
+        };
+        #[cfg(pong_bevy_coverage_fixture)]
+        let startup_only = windows_startup_fixture(&renderer);
+        let plugins = plugins.set(renderer);
+        #[cfg(pong_bevy_coverage_fixture)]
+        if startup_only {
+            return;
+        }
+        plugins
     };
     App::new()
         .insert_resource(Benchmark {
@@ -806,6 +814,7 @@ mod quick_tap_audit {
             KeyCode::ArrowUp => Key::ArrowUp,
             KeyCode::ArrowDown => Key::ArrowDown,
             KeyCode::KeyW => Key::Character("w".into()),
+            KeyCode::KeyX => Key::Character("x".into()),
             KeyCode::KeyR => Key::Character("r".into()),
             KeyCode::Space => Key::Space,
             _ => unreachable!(),
@@ -942,4 +951,67 @@ mod quick_tap_audit {
             assert!(next(&mut app, 22_000) < start);
         }
     }
+
+    #[test]
+    fn foreign_and_unmapped_released_taps_do_not_queue_movement() {
+        let (mut app, primary) = world();
+        let start = next(&mut app, 0);
+        let foreign = app.world_mut().spawn(Window::default()).id();
+        tap(&mut app, foreign, KeyCode::ArrowUp);
+        tap(&mut app, primary, KeyCode::KeyX);
+        assert_eq!(next(&mut app, 9_000), start);
+        assert_eq!(app.world().resource::<MovementGate>().pending, [false; 4]);
+        tap(&mut app, primary, KeyCode::ArrowUp);
+        assert!(next(&mut app, 9_000) < start);
+    }
+
+    #[test]
+    fn paused_event_batch_does_not_queue_a_movement_tap() {
+        let (mut app, primary) = world();
+        let start = next(&mut app, 0);
+        tap(&mut app, primary, KeyCode::Space);
+        tap(&mut app, primary, KeyCode::ArrowUp);
+        assert_eq!(next(&mut app, 9_000), start);
+        assert_eq!(app.world().resource::<Match>().0.state, State::Paused);
+        assert_eq!(app.world().resource::<MovementGate>().pending, [false; 4]);
+        assert_eq!(next(&mut app, 9_000), start);
+        assert_eq!(app.world().resource::<Match>().0.state, State::Paused);
+        tap(&mut app, primary, KeyCode::Space);
+        assert_eq!(next(&mut app, 9_000), start);
+        assert_eq!(app.world().resource::<Match>().0.state, State::Playing);
+        assert_eq!(next(&mut app, 9_000), start);
+    }
+
+    #[test]
+    fn a_duplicate_pressed_record_is_not_a_new_pending_tap() {
+        let (mut app, primary) = world();
+        let start = next(&mut app, 0);
+        event(&mut app, primary, KeyCode::ArrowUp, ButtonState::Pressed, false);
+        let moved = next(&mut app, 9_000);
+        assert!(moved < start);
+        event(&mut app, primary, KeyCode::ArrowUp, ButtonState::Pressed, false);
+        event(&mut app, primary, KeyCode::ArrowUp, ButtonState::Released, false);
+        assert_eq!(next(&mut app, 9_000), moved);
+        assert_eq!(app.world().resource::<MovementGate>().pending, [false; 4]);
+    }
+}
+
+#[cfg(all(target_os = "windows", pong_bevy_coverage_fixture))]
+fn windows_startup_fixture(renderer: &bevy::render::RenderPlugin) -> bool {
+    use bevy::render::settings::{Backends, RenderCreation};
+    let Some(case) = std::env::var_os("PONG_BEVY_WINDOWS_STARTUP_COVERAGE") else {
+        return false;
+    };
+    let RenderCreation::Automatic(settings) = &renderer.render_creation else {
+        panic!("expected Bevy to own renderer initialization");
+    };
+    let (backend, capture) = match case.to_str() {
+        Some("default") => (Backends::DX12, false),
+        Some("override-capture") => (Backends::VULKAN, true),
+        _ => panic!("unknown startup fixture"),
+    };
+    assert_eq!(settings.backends, Some(backend));
+    assert_eq!(renderer.synchronous_pipeline_compilation, capture);
+    println!("Bevy Windows renderer configuration verified: {case:?}, no OS window or GPU initialized.");
+    true
 }
