@@ -1112,3 +1112,48 @@ mod mixed_direction_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod checked_glyph_repertoire {
+    use super::*;
+
+    #[test]
+    fn native_focus_policy_routes_resume_after_a_loss_notification() {
+        // Match the only target-specific choice at window_minimized_event.
+        let reliable = cfg!(target_os = "linux");
+        let mut gate = FocusGate::default();
+        let mut game = Game::new(42);
+        game.start();
+        game.pause();
+        let mut movement = MovementInput::default();
+        gate.on_loss(reliable);
+        assert_eq!(gate.allows_input(), !reliable);
+        focused_key_down(&mut game, &mut movement, &gate, KeyCode::Space, false);
+        assert_eq!(game.state, if reliable { State::Paused } else { State::Playing });
+        gate.on_restore();
+        if reliable {
+            focused_key_down(&mut game, &mut movement, &gate, KeyCode::Space, false);
+        }
+        assert_eq!(game.state, State::Playing);
+    }
+
+    #[test]
+    fn shipped_hud_labels_use_only_supported_glyphs() {
+        for label in [
+            "YOU", "CPU", "YOU WIN", "CPU WINS", "ENTER TO RESTART",
+            "ENTER TO START", "SPACE TO RESUME",
+        ] {
+            for character in label.chars() {
+                let tile = glyph(character);
+                assert!(tile.iter().all(|row| *row < 32));
+                assert!(character == ' ' || tile.iter().any(|row| *row != 0));
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported status glyph")]
+    fn unsupported_hud_glyph_fails_loudly_instead_of_disappearing() {
+        glyph('?');
+    }
+}

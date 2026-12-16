@@ -1,0 +1,32 @@
+name: Miniquad native focus policy report
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/miniquad-native-unit-report.yml'
+      - 'experiments/miniquad/**'
+      - 'crates/pong-core/**'
+      - 'crates/pong-scenario/**'
+      - 'crates/pong-benchmark/**'
+      - 'scenarios/**'
+      - 'vendor/objc-rs-0.2.8/**'
+
+permissions:
+  contents: read
+
+jobs:
+  miniquad-native-focus:
+    name: Miniquad unit report (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Exercise native focus policy without a desktop window
+        run: cargo +stable test --locked --manifest-path experiments/miniquad/Cargo.toml --bin pong-miniquad
