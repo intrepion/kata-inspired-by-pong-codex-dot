@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from error_probe import verify_errors
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/ratatui/Cargo.toml"
@@ -23,12 +24,18 @@ def authored_end():
     source = SOURCE.read_text()
     tests_only = re.compile(r"(?:\s*#\[cfg\(test\)\]\nmod [a-z_]+ \{\n[\s\S]*?^}\s*)+\Z", re.M)
     match = tests_only.search(source)
-    if not match or "#[cfg(test)]" in source[:match.start()]:
+    if not match:
         raise SystemExit("Expected a consecutive suffix of inline test modules")
-    return len(source[:match.start()].splitlines())
+    production = source[:match.start()]
+    hook = "    #[cfg(test)]\n    cleanup_panic_test::panic_if_armed();\n"
+    if production.count(hook) != 1 or "#[cfg(test)]" in production.replace(hook, ""):
+        raise SystemExit("Unexpected in-line test seam")
+    line = production[:production.index(hook)].count("\n") + 1
+    return len(production.splitlines()), {line, line + 1}
 
 
-def measure(work, last):
+def measure(work, scope):
+    last, exclude = scope
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"),
                LLVM_PROFILE_FILE=str(work / "ratatui-%p-%m.profraw"),
                RUSTFLAGS="-C instrument-coverage -Z coverage-options=branch")
@@ -73,6 +80,7 @@ def measure(work, last):
         if (data["width"], data["height"], len(data["cells"])) != (100, 30, 3000):
             raise SystemExit(f"Unexpected Ratatui cell geometry: {frame.name}")
     print("Ratatui replay verified: 13 telemetry states and six styled cell frames.")
+    verify_errors(unit, live, env, work)
     binaries = [unit, live]
     profiles = sorted(work.glob("ratatui-*.profraw"))
     if len(profiles) < 10:
@@ -88,7 +96,7 @@ def measure(work, last):
         if row.startswith("DA:"):
             number, hits, *_ = row[3:].split(",")
             number = int(number)
-            if number <= last:
+            if number <= last and number not in exclude:
                 lines[number] = lines.get(number, False) or int(hits) > 0
     raw = json.loads(output(llvm / "llvm-cov", "export", *args))
     entries = [item for block in raw["data"] for item in block["files"]
@@ -98,7 +106,7 @@ def measure(work, last):
     # A generic helper can be instantiated separately in two test executables.
     # Count a branch once per source span and outcome, not once per instance.
     for first, first_col, end, end_col, yes, no, *_ in entry["branches"]:
-        if first <= last:
+        if first <= last and first not in exclude:
             for outcome, hits in enumerate((yes, no)):
                 key = first, first_col, end, end_col, outcome
                 branches[key] = branches.get(key, False) or hits > 0

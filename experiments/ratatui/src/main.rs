@@ -284,6 +284,8 @@ fn main() -> io::Result<()> {
             PushKeyboardEnhancementFlags(enhanced_keyboard_flags())
         )?;
     }
+    #[cfg(test)]
+    cleanup_panic_test::panic_if_armed();
     let mut term = Terminal::new(CrosstermBackend::new(stdout()))?;
     term.hide_cursor()?;
     let mut g = Game::new(42);
@@ -737,5 +739,32 @@ mod input_and_hud_edges {
         restore(false);
         restore(true);
         assert!(!NEEDS_RESTORE.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod cleanup_panic_test {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! { static ARMED: Cell<bool> = const { Cell::new(false) }; }
+
+    pub(super) fn panic_if_armed() {
+        if ARMED.with(Cell::get) {
+            panic!("private Ratatui panic after screen switch");
+        }
+    }
+
+    #[test]
+    #[ignore = "run only in the authenticated report's private PTY"]
+    fn restores_after_panic_with_active_terminal() {
+        let old = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|info| eprintln!("{info}")));
+        ARMED.with(|armed| armed.set(true));
+        let result = std::panic::catch_unwind(main);
+        ARMED.with(|armed| armed.set(false));
+        std::panic::set_hook(old);
+        assert!(result.is_err(), "test never reached its panic point");
+        assert!(!NEEDS_RESTORE.load(std::sync::atomic::Ordering::SeqCst));
     }
 }
