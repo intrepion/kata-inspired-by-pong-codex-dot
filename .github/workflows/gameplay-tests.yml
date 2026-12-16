@@ -87,6 +87,16 @@ jobs:
           trap 'rm -rf -- "$target"' EXIT
           CARGO_TARGET_DIR="$target" cargo +stable check --manifest-path experiments/web-ui-common/Cargo.toml --locked --target wasm32-unknown-unknown
           printf 'Pong web controller wasm32 typecheck passed.\n'
+          test "$(uname -m)" = x86_64
+          asset=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$asset.tar.gz" \
+            --output "$target/$asset.tar.gz"
+          printf '%s  %s\n' 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f "$target/$asset.tar.gz" | sha256sum --check
+          tar -xzf "$target/$asset.tar.gz" -C "$target" -- "$asset/wasm-bindgen"
+          npm ci --prefix tests/coverage-ts-canvas --ignore-scripts --no-audit --no-fund
+          node tests/coverage-ts-canvas/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          WASM_BINDGEN="$target/$asset/wasm-bindgen" bash tests/coverage-web-ui-common/build-browser-query.sh "$target/browser"
       - name: Report Leptos WebAssembly browser checks
         if: github.event_name == 'pull_request' && steps.report_scope.outputs.leptos != 'false'
         continue-on-error: true
