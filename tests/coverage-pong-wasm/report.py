@@ -30,6 +30,52 @@ def output(*args, **kwargs):
     return subprocess.check_output(args, cwd=ROOT, text=True, **kwargs)
 
 
+def report_match_outcomes(raw):
+    # Rust/LLVM maps match arms as expression regions rather than true/false
+    # branch records. Require an exact region for each authored outcome.
+    authored = [line.split("//", 1)[0] for line in source_lines[:cutoff - 1]]
+    code = "\n".join(authored)
+    if re.findall(r"\bmatch\s+([^\n{]+)\s*\{", code) != ["index ", "g.state "]:
+        raise SystemExit("Review the authored match inventory before measuring outcomes")
+    if re.search(r"\b(?:if|while|for|loop)\b|&&|\|\||\?", code):
+        raise SystemExit("Review the coverage inventory for additional authored decisions")
+    expressions = {}
+    pattern = r"^\s*(?P<key>[0-7_]|State::(?:Ready|Playing|Paused|Over)) => (?P<body>.*?),?$"
+    for number, line in enumerate(authored, 1):
+        if "=>" not in line:
+            continue
+        match = re.fullmatch(pattern, line)
+        if not match or match["key"] in expressions:
+            raise SystemExit("Review the authored match arm")
+        start = match.start("body")
+        body = match["body"]
+        if match["key"] == "6":
+            if body != "match g.state {":
+                raise SystemExit("Expected nested game-state dispatch")
+            start += len("match ")
+            body = "g.state"
+        expressions[match["key"]] = (number, start + 1, number, start + len(body) + 1)
+    expected = {str(i) for i in range(8)} | {"_"} | {
+        f"State::{state}" for state in ("Ready", "Playing", "Paused", "Over")}
+    if expressions.keys() != expected:
+        raise SystemExit("Expected all 9 ABI index arms and 4 game-state arms")
+    observed = {loc: [] for loc in expressions.values()}
+    for block in raw["data"]:
+        for function in block["functions"]:
+            for first, col, last, end, count, file, _, kind in function["regions"]:
+                loc = (first, col, last, end)
+                if kind == 0 and loc in observed and Path(function["filenames"][file]).resolve() == SOURCE:
+                    observed[loc].append(count)
+    for arm, loc in expressions.items():
+        counts = observed[loc]
+        if len(counts) != 1:
+            raise SystemExit(f"Missing or ambiguous LLVM expression region for {arm}")
+        print(f"Pong WASM bridge match arm {arm}: {counts[0]} executions")
+    hits = sum(counts[0] > 0 for counts in observed.values())
+    print(f"Pong WASM bridge authored match outcomes: {hits}/{len(expected)} "
+          f"({hits / len(expected):.2%}) from LLVM expression regions")
+
+
 with tempfile.TemporaryDirectory(prefix="pong-wasm-coverage-") as scratch:
     work = Path(scratch)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"),
@@ -80,6 +126,7 @@ with tempfile.TemporaryDirectory(prefix="pong-wasm-coverage-") as scratch:
         if total == 0:
             if label == "lines":
                 raise SystemExit("No authored lines mapped")
-            print("Pong WASM bridge authored branches: no LLVM branch counters; ABI match arms covered by lines and tests")
+            print("Pong WASM bridge authored branches: no LLVM branch counters")
+            report_match_outcomes(raw)
         else:
             print(f"Pong WASM bridge authored {label}: {covered}/{total} ({covered / total:.2%})")

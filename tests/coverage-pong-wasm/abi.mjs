@@ -41,6 +41,11 @@ test("compiled WebAssembly exposes live fields, pause states and reset without c
     for (let tick = 0; tick < 20000 && a.value(6) !== 3; tick++) a.step(1 / 120, 0);
     assert.equal(a.value(6), 3, "an actual match eventually enters the terminal state");
     assert.equal(Math.max(a.value(4), a.value(5)), 7);
+    const end = report(a);
+    assert.equal(end.state, "Over");
+    assert.deepEqual(values(a).slice(0, 7),
+        [end.player, end.cpu, ...end.ball.slice(0, 2), ...end.scores, 3].map(Math.fround));
+    assert.equal(a.value(0xffff_ffff), 0, "unmapped index stays zero in a completed match");
     a.start();
     assert.deepEqual([a.value(0), a.value(4), a.value(5), a.value(6)], [250, 0, 0, 1]);
 });
