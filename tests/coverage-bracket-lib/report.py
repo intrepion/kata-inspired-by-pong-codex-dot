@@ -10,7 +10,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'coverage-softbuffer'))
 from private_x11 import display
-from window_probe import live as live_controls
+from window_probe import close_during_timer, live as live_controls
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/bracket-lib/Cargo.toml"
@@ -31,8 +31,11 @@ def authored_test_lines():
         modules = list(re.finditer(r"^#\[cfg\(test\)\]\nmod [a-z_]+ \{\n[\s\S]*?^}\s*$", source, re.M))
         if len(modules) != source.count("#[cfg(test)]"):
             raise SystemExit(f"Unexpected inline test module: {path.name}")
+        seams = list(re.finditer(r"^ +// coverage-fixture:start\n[\s\S]*?^ +// coverage-fixture:end$", source, re.M))
+        if len(seams) != 3 or any("#[cfg(bracket_benchmark_coverage)]" not in m[0] for m in seams):
+            raise SystemExit("Unexpected Bracket-lib fixture scope")
         excluded[path] = {
-            n for match in modules for n in range(source[:match.start()].count("\n") + 1,
+            n for match in modules + seams for n in range(source[:match.start()].count("\n") + 1,
                                                    source[:match.end()].count("\n") + 1)
         }
     return excluded
@@ -62,10 +65,10 @@ def measure(work, excluded, source_snapshot, unit_only):
                RUSTC_WRAPPER=str(wrapper), RUSTC_WORKSPACE_WRAPPER="",
                RUSTFLAGS="")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-    def executable(*args):
+    def executable(*args, rustc_args=()):
         records = map(json.loads, output(
             "cargo", TOOLCHAIN, *args, "--locked", "--manifest-path", MANIFEST,
-            "--message-format=json", env=env).splitlines())
+            "--message-format=json", *rustc_args, env=env).splitlines())
         paths = {item["executable"] for item in records
                  if item.get("reason") == "compiler-artifact" and item.get("executable")
                  and item["target"]["name"] == "pong-bracket-lib"}
@@ -126,7 +129,21 @@ def measure(work, excluded, source_snapshot, unit_only):
             if not data["samples"] or data["metric"] != "frame_callback_interval_ms":
                 raise SystemExit("Bracket-lib callback timer failed to report")
             print("Bracket-lib callback timer contract passed (no performance figures reported).")
-        runs.append(("window", live, 3))
+            close_during_timer(live, explicit, work)
+            normal = work / "bracket-lib-normal"
+            Path(live).rename(normal)
+            fixture = executable("rustc", "--bin", "pong-bracket-lib",
+                                 rustc_args=("--", "--cfg", "bracket_benchmark_coverage"))
+            result = output(fixture, "--benchmark",
+                            env=dict(explicit, LLVM_PROFILE_FILE=str(work / "fixture-%p-%m.profraw")),
+                            stderr=subprocess.STDOUT, timeout=40)
+            reports = [row for row in result.splitlines() if row.startswith("PONG_BENCHMARK ")]
+            order = [row for row in result.splitlines()
+                     if row.startswith("PONG_BENCHMARK ") or row == "PONG_TEST_POST_BENCHMARK_TICK"]
+            if len(reports) != 1 or order != [reports[0], "PONG_TEST_POST_BENCHMARK_TICK"]:
+                raise SystemExit("Extra native callback must follow one report and not emit a second")
+            print("Bracket-lib did not sample again on a native callback after completion.")
+        runs.extend([("window", normal, 4), ("fixture", fixture, 1)])
     else:
         print("Bracket-lib unit-only scope; no display or rendering exercised.")
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()

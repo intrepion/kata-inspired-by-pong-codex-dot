@@ -196,3 +196,15 @@ def close_window(x, window):
     x.x.XSendEvent.restype = I
     assert x.x.XSendEvent(x.handle, window, 0, 0, C.byref(event))
     x.x.XSync(x.handle, 0)
+
+
+def close_during_timer(binary, env, work):
+    """Use a real early close event before completion of the timing sampler."""
+    with connection(env) as x:
+        assert not x.children(), "Expected an empty display before timing-close check"
+        with app(binary, env, work, "timer-close", "--benchmark") as (proc, log):
+            window = find_window(x, proc, log)
+            close_window(x, window)
+            assert proc.wait(timeout=5) == 0
+        assert "PONG_BENCHMARK " not in log.read_text(), "The timer ended before the close was tested"
+    print("Bracket-lib handled a native window close before the timer finished.")
