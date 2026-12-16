@@ -94,3 +94,7 @@ jobs:
             printf 'Source: %s\n\n' "$GITHUB_SHA"
             shasum -a 256 "$RUNNER_TEMP/PongNativeSwift-simulator.tar.gz"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report native Swift iOS simulator coverage
+        continue-on-error: true
+        working-directory: experiments/native-swift
+        run: bash ../../tests/coverage-native-swift/report-ios.sh
