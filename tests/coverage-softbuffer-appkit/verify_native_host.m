@@ -1,6 +1,7 @@
 // Hosted-only probe of the production Objective-C bridge; no OS input injection.
 #include <assert.h>
 #include <pthread.h>
+#include <string.h>
 #include "../../experiments/softbuffer/src/appkit_host.m"
 
 static void *attempt_off_main(void *unused) {
@@ -22,7 +23,20 @@ static PongHostEvent key(void *handle, NSWindow *window, unsigned code,
     return result;
 }
 
-int main(void) {
+static void *free_off_main(void *handle) {
+    pong_host_free(handle);
+    return NULL;
+}
+
+int main(int argc, const char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--off-main-teardown") == 0) {
+        void *handle = pong_host_new();
+        assert(handle != NULL);
+        pthread_t worker;
+        assert(pthread_create(&worker, NULL, free_off_main, handle) == 0);
+        pthread_join(worker, NULL);
+        return 2; // The bridge must reject off-thread teardown, not return.
+    }
     @autoreleasepool {
         pthread_t worker;
         void *rejected = NULL;
@@ -46,6 +60,12 @@ int main(void) {
             if (status.focused) break;
         }
         assert(status.focused);
+        for (unsigned i = 0; i < 30; ++i) {
+            pong_host_poll(handle, 0.002, &status);
+            if (status.action == 0) break;
+        }
+        assert(status.action == 0 && status.focused);
+
         const unsigned scan[] = {13, 126, 1, 125, 49, 15, 53};
         for (unsigned i = 0; i < sizeof(scan) / sizeof(*scan); ++i) {
             const PongHostEvent press = key(handle, window, scan[i], YES, i == 0, 0);
