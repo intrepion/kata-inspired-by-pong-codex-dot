@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 from verify_appkit_replay import verify_replay
+from windows_window import verify_window
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/softbuffer/Cargo.toml"
@@ -34,6 +35,7 @@ def measure(work):
     live = executable("build", "--bin", "pong-softbuffer")
     subprocess.run([unit], env=env, cwd=work, check=True, timeout=45)
     verify_replay(live, "Windows Softbuffer", env=env, cwd=work)
+    verify_window(live, env, work)
     timer = subprocess.run([live, "--benchmark"], env=env, cwd=work, check=True,
                            text=True, stdout=subprocess.PIPE, timeout=28)
     summary, = [json.loads(row.removeprefix("PONG_BENCHMARK ")) for row in timer.stdout.splitlines()
@@ -45,8 +47,8 @@ def measure(work):
                 if row.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
     profiles = sorted(work.glob("softbuffer-*.profraw"))
-    if len(profiles) < 3:
-        raise SystemExit("Missing a Windows unit, native replay or timer profile")
+    if len(profiles) < 4:
+        raise SystemExit("Missing a Windows unit, native replay, window or timer profile")
     profile = work / "softbuffer.profdata"
     output(llvm / "llvm-profdata.exe", "merge", "-sparse", *profiles, "-o", profile)
     native = (live, f"--object={unit}", f"-instr-profile={profile}", SOURCE)
