@@ -79,10 +79,11 @@ def held(x, window, sym):
 
 
 def action_until(x, window, symbol, observed, failure):
+    symbols = symbol if isinstance(symbol, tuple) else (symbol,)
     for attempt in range(4):
         if attempt and observed():
             return
-        with held(x, window, symbol):
+        with held(x, window, symbols[attempt % len(symbols)]):
             try:
                 until(observed, seconds=1.5)
                 return
@@ -246,8 +247,15 @@ def check_live_window(binary, env, work):
                 time.sleep(0.22)
             assert " | Playing | " in x.title(window), f"Space did not resume: {x.title(window)}"
             print("Blue Engine private X11: Space resumed after focus loss.", flush=True)
-            with held(x, window, ord("s")):
-                until(lambda: paddle_position(x, window), lambda y: y is not None and y > stopped + 20)
+            # Confirm the resumed app still has its old paddle position before
+            # submitting a new key. The prior pause test may have symmetrically
+            # queued key release and the state change in one slow render batch.
+            time.sleep(0.50)
+            before_move = until(lambda: paddle_position(x, window))
+            assert abs(before_move - stopped) < 3, "Paddle drifted before fresh movement"
+            action_until(x, window, (ord("s"), 0xFF54),
+                         lambda: (y := paddle_position(x, window)) is not None and y > before_move + 20,
+                         "Neither fresh Down nor S moved the paddle after resume")
             action_until(x, window, ord("r"),
                          lambda: (y := paddle_position(x, window)) is not None and abs(y - initial) < 3,
                          "restart did not recenter the paddle")
