@@ -188,6 +188,8 @@ impl ApplicationHandler for Frontend {
                 }
                 let w = self.window.as_ref().unwrap();
                 let size = w.inner_size();
+                #[cfg(all(target_os = "linux", test))]
+                let size = ash_key_contracts::fixture_extent(size);
                 if size.width > 0 && size.height > 0 {
                     match unsafe {
                         self.renderer
@@ -584,6 +586,23 @@ mod quick_tap_guard_tests {
 mod ash_key_contracts {
     use super::*;
     use pong_low_level_common::State;
+
+    #[cfg(target_os = "linux")]
+    thread_local! {
+        static EMPTY_EXTENT: std::cell::Cell<Option<winit::dpi::PhysicalSize<u32>>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn simulate_empty_extent(width: u32, height: u32) {
+        assert!(width == 0 || height == 0);
+        EMPTY_EXTENT.set(Some(winit::dpi::PhysicalSize::new(width, height)));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn fixture_extent(size: winit::dpi::PhysicalSize<u32>) -> winit::dpi::PhysicalSize<u32> {
+        EMPTY_EXTENT.take().unwrap_or(size)
+    }
+
 
     #[test]
     fn match_end_ignores_restart_release_and_repeat_until_fresh_press() {

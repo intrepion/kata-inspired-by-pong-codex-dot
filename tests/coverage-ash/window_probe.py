@@ -131,6 +131,17 @@ def paddle_position(x, window):
         lib.XDestroyImage(image)
 
 
+def unidentified_key(x, window):
+    # Winit 0.30.13 maps XKB keycode 248 (evdev 240) to Unidentified.
+    # XTEST is restricted to the private server and exact focused game window.
+    focused, revert = C.c_ulong(), C.c_int()
+    assert x.x.XGetInputFocus(x.handle, C.byref(focused), C.byref(revert))
+    assert focused.value == window and x.title(window).startswith(TITLE)
+    assert x.fake_key(x.handle, 248, 1, 0)
+    assert x.fake_key(x.handle, 248, 0, 0)
+    x.x.XSync(x.handle, 0)
+
+
 def resize(x, window, extent):
     x.x.XResizeWindow(x.handle, window, *extent)
     x.x.XSync(x.handle, 0)
@@ -148,6 +159,8 @@ def live(binary, env, work):
             # press so the startup action cannot share a focus-loss frame.
             x.focus(window)
             time.sleep(0.18)
+            unidentified_key(x, window)
+            assert " | Ready | " in x.title(window), "unidentified key changed game state"
             tap(x, window, 0x20)  # Space starts.
             until(lambda: x.title(window), lambda title: " | Playing | " in title)
             with held(x, window, ord("w")):
@@ -208,6 +221,20 @@ def close_window(x, window):
     x.x.XSendEvent.restype = I
     assert x.x.XSendEvent(x.handle, window, 0, 0, C.byref(event))
     x.x.XSync(x.handle, 0)
+
+
+def scripted_with_ignored_keys(binary, env, work, frames):
+    with connection(env) as x:
+        assert not x.children(), "Expected an empty private display for scripted replay"
+        with app(binary, env, work, "scripted", "--scripted-test", "--scripted-captures", frames) as (proc, log):
+            window = find_window(x, proc)
+            x.focus(window)
+            time.sleep(0.12)
+            tap(x, window, 0xFF1B)  # Would exit normal play.
+            tap(x, window, ord("r"))
+            tap(x, window, 0x20)
+            assert proc.wait(timeout=44) == 0, "Scripted replay did not finish after action-key input"
+        return log.read_text()
 
 
 def guarded_timer(binary, env, work):

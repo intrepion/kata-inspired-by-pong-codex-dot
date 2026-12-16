@@ -8,7 +8,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'coverage-softbuffer'))
 from private_x11 import display
-from window_probe import guarded_timer, live as live_controls
+from window_probe import guarded_timer, live as live_controls, scripted_with_ignored_keys
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "experiments/ash/Cargo.toml"
@@ -40,9 +40,13 @@ def authored_test_lines():
             r'|let ext = private_vulkan_contract::surface_extensions\(ext\)'
             r'|private_vulkan_contract::surface_format\(&mut format, &formats\)'
             r'|let caps = private_vulkan_contract::swapchain_limits\(caps, width, height\)'
-            r'|let requirements = private_vulkan_contract::capture_memory\(requirements\));$',
+            r'|let requirements = private_vulkan_contract::capture_memory\(requirements\)'
+            r'|let families = private_vulkan_contract::queue_families\(families\)'
+            r'|let supports_present = \|\| private_vulkan_contract::present_support\(supports_present\)'
+            r'|private_vulkan_contract::assert_real_format_before_native_call\(\)'
+            r'|let size = ash_key_contracts::fixture_extent\(size\));$',
             source, re.M))
-        if len(seams) != (15 if path.name == "renderer.rs" else 0) or len(seams) != source.count(
+        if len(seams) != (18 if path.name == "renderer.rs" else 1) or len(seams) != source.count(
                 '#[cfg(all(target_os = "linux", test))]'):
             raise SystemExit(f"Unexpected test-only failure fixtures: {path.name}")
         excluded[path] = {
@@ -123,7 +127,7 @@ def measure(work, excluded, source_snapshot):
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::surface_rejection_does_not_leave_a_stale_swapchain_or_block_recovery"],
                        cwd=work, env=renderer_env, timeout=20, check=True)
-        print("Ash rejected missing surface formats, capture support, and capture memory, then recovered.")
+        print("Ash rejected missing or unsupported formats, capture support, and capture memory, then recovered.")
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::frame_status_requests_rebuild_or_propagates_error"],
                        cwd=work, env=renderer_env, timeout=25, check=True)
@@ -141,11 +145,19 @@ def measure(work, excluded, source_snapshot):
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::selects_compatible_queue_and_supported_swapchain_fallbacks"],
                        cwd=work, env=renderer_env, timeout=20, check=True)
-        print("Ash rejected a queue without swapchain support and presented with valid fallback capabilities.")
+        print("Ash rejected queues missing graphics, presentation or swapchain support, then recovered and presented.")
         subprocess.run([unit, "--ignored", "--exact",
                         "renderer::private_vulkan_contract::zero_area_edges_do_not_leave_a_phantom_ball"],
                        cwd=work, env=renderer_env, timeout=20, check=True)
         print("Ash readback confirmed zero-area rectangles leave no phantom ball.")
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::late_redraw_does_not_extend_completed_benchmark"],
+                       cwd=work, env=renderer_env, timeout=35, check=True)
+        print("Ash ignored a late redraw after benchmark completion.")
+        subprocess.run([unit, "--ignored", "--exact",
+                        "renderer::private_vulkan_contract::zero_window_extent_skips_draw_until_real_size_returns"],
+                       cwd=work, env=renderer_env, timeout=20, check=True)
+        print("Ash skipped both zero-extent redraw cases and resumed at the real size.")
         live_controls(live, xenv, work)
         invalid = work / "no-vulkan-driver.json"
         invalid.write_text('{"file_format_version":"1.0.0","ICD":{"library_path":"./unavailable.so","api_version":"1.0.0"}}')
@@ -155,8 +167,7 @@ def measure(work, excluded, source_snapshot):
             raise SystemExit("Invalid Vulkan loader setup did not produce the expected clean failure")
         print("Ash reports unavailable Vulkan and exits cleanly.")
         frames = work / "frames"
-        result = output(live, "--scripted-test", "--scripted-captures", frames,
-                        env=xenv, stderr=subprocess.STDOUT, timeout=44)
+        result = scripted_with_ignored_keys(live, xenv, work, frames)
         rows = [json.loads(line) for line in result.splitlines() if line.startswith("{")]
         if len(rows) != 13 or rows[-1]["tick"] != 1440 or not rows[-1]["finished"]:
             raise SystemExit("Incomplete Ash replay")
@@ -172,6 +183,7 @@ def measure(work, excluded, source_snapshot):
             if tuple(int.from_bytes(header[i:i+4], "big") for i in (16, 20)) != (900, 500):
                 raise SystemExit(f"Unexpected replay PNG size: {frame.name}")
         print("Ash replay verified: 13 telemetry states and six app-owned frames.")
+        print("Ash replay ignored native Escape, restart and Space input.")
         result = guarded_timer(live, xenv, work)
         data, = [json.loads(row.removeprefix("PONG_BENCHMARK "))
                  for row in result.splitlines() if row.startswith("PONG_BENCHMARK ")]

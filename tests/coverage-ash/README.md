@@ -24,3 +24,17 @@ image counts that the actual test surface supports to Vulkan. The missing
 memory-type case checks that no allocation happens after rejection. The
 clipping test compares app-owned PNGs with the ball beyond each tested edge
 against a centered positive control while the game is Playing.
+
+The zero-size frontend fixture returns empty width and height separately
+without altering the actual window. Returning to the real extent must
+resume sampling. The unsupported-format fixture asserts that its synthetic
+format cannot reach a native swapchain call. The replay check sends
+ordinary action keys only to its own private window; it must still finish
+the replay and save its six app-owned frames.
+
+The defensive default in the movement helper cannot be reached through its
+only production caller, which matches exactly the same four movement keys.
+Pressing Space with the game already Playing calls the synchronous
+Playing-to-Paused transition, so that postcondition's false outcome cannot
+occur. The report retains those counters. It does not exempt the platform's
+real surface-creation failure or the portability-subset device branch.

@@ -180,14 +180,14 @@ impl Renderer {
         private_vulkan_contract::fail_after(private_vulkan_contract::InitStage::Surface)?;
         let mut selected = None;
         for p in instance.enumerate_physical_devices()? {
-            for (index, q) in instance
-                .get_physical_device_queue_family_properties(p)
-                .iter()
-                .enumerate()
-            {
-                if q.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-                    && surface_api.get_physical_device_surface_support(p, index as u32, surface)?
-                {
+            let families = instance.get_physical_device_queue_family_properties(p);
+            #[cfg(all(target_os = "linux", test))]
+            let families = private_vulkan_contract::queue_families(families);
+            for (index, q) in families.iter().enumerate() {
+                let supports_present = || surface_api.get_physical_device_surface_support(p, index as u32, surface);
+                #[cfg(all(target_os = "linux", test))]
+                let supports_present = || private_vulkan_contract::present_support(supports_present);
+                if q.queue_flags.contains(vk::QueueFlags::GRAPHICS) && supports_present()? {
                     let ext = instance.enumerate_device_extension_properties(p)?;
                     #[cfg(all(target_os = "linux", test))]
                     let ext = private_vulkan_contract::surface_extensions(ext);
@@ -384,6 +384,8 @@ impl Renderer {
             }
             usage |= vk::ImageUsageFlags::TRANSFER_SRC;
         }
+        #[cfg(all(target_os = "linux", test))]
+        private_vulkan_contract::assert_real_format_before_native_call();
         self.format = format.format;
         self.swap = self.swap_api.create_swapchain(
             &vk::SwapchainCreateInfoKHR::default()
@@ -881,12 +883,15 @@ mod private_vulkan_contract {
             (0, "No Vulkan surface formats"),
             (1, "Surface cannot copy app-owned swapchain images; scripted capture unsupported"),
             (2, "No host-visible coherent capture memory"),
+            (3, "Unsupported capture format: A2B10G10R10_UNORM_PACK32"),
         ] {
             HIDE_SURFACE_FORMATS.set(case == 0);
             HIDE_TRANSFER_SRC.set(case == 1);
             HIDE_MEMORY_TYPES.set(case == 2);
+            UNSUPPORTED_CAPTURE_FORMAT.set(case == 3);
             let result = unsafe { renderer.resize(size.width, size.height) };
             assert_eq!(result.unwrap_err().to_string(), error);
+            UNSUPPORTED_CAPTURE_FORMAT.set(false);
             if case == 2 {
                 // Buffer creation happened, but no invalid allocation or bind took place.
                 assert_ne!(renderer.readback, vk::Buffer::null());
@@ -1183,7 +1188,10 @@ mod private_vulkan_contract {
 
     thread_local! {
         static HIDE_PORTABILITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static HIDE_GRAPHICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static HIDE_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static HIDE_SWAPCHAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static UNSUPPORTED_CAPTURE_FORMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static USE_FALLBACK_LIMITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
@@ -1198,6 +1206,21 @@ mod private_vulkan_contract {
         extensions
     }
 
+    pub(super) fn queue_families(mut families: Vec<vk::QueueFamilyProperties>) -> Vec<vk::QueueFamilyProperties> {
+        if HIDE_GRAPHICS.get() {
+            for queue in &mut families {
+                queue.queue_flags &= !vk::QueueFlags::GRAPHICS;
+            }
+        }
+        families
+    }
+
+    pub(super) fn present_support(
+        actual: impl FnOnce() -> std::result::Result<bool, vk::Result>,
+    ) -> std::result::Result<bool, vk::Result> {
+        actual().map(|available| available && !HIDE_PRESENT.get())
+    }
+
     pub(super) fn surface_extensions(mut extensions: Vec<vk::ExtensionProperties>) -> Vec<vk::ExtensionProperties> {
         if HIDE_SWAPCHAIN.get() {
             extensions.retain(|extension| !has_extension(extension, ash::khr::swapchain::NAME));
@@ -1205,10 +1228,16 @@ mod private_vulkan_contract {
         extensions
     }
 
+    pub(super) fn assert_real_format_before_native_call() {
+        assert!(!UNSUPPORTED_CAPTURE_FORMAT.get(), "a synthetic format must never reach Vulkan");
+    }
+
     pub(super) fn surface_format(
         format: &mut vk::SurfaceFormatKHR, formats: &[vk::SurfaceFormatKHR],
     ) {
-        if USE_FALLBACK_LIMITS.get() {
+        if UNSUPPORTED_CAPTURE_FORMAT.get() {
+            format.format = vk::Format::A2B10G10R10_UNORM_PACK32;
+        } else if USE_FALLBACK_LIMITS.get() {
             // The fixture's replacement must resolve back to a pair the real surface advertised.
             assert!(formats.iter().any(|candidate|
                 candidate.format == vk::Format::B8G8R8A8_UNORM &&
@@ -1248,13 +1277,15 @@ mod private_vulkan_contract {
                 .with_inner_size(LogicalSize::new(480., 300.)),
         ).unwrap());
         HIDE_PORTABILITY.set(true);
-        HIDE_SWAPCHAIN.set(true);
-        let error = match unsafe { Renderer::new(window.clone(), false) } {
-            Ok(_) => panic!("must reject a queue when swapchain support was hidden"),
-            Err(error) => error,
-        };
-        assert_eq!(error.to_string(), "No Vulkan graphics/present queue with swapchain support");
-        HIDE_SWAPCHAIN.set(false);
+        for capability in [&HIDE_GRAPHICS, &HIDE_PRESENT, &HIDE_SWAPCHAIN] {
+            capability.set(true);
+            let error = match unsafe { Renderer::new(window.clone(), false) } {
+                Ok(_) => panic!("must reject queues without a required capability"),
+                Err(error) => error,
+            };
+            assert_eq!(error.to_string(), "No Vulkan graphics/present queue with swapchain support");
+            capability.set(false);
+        }
         let mut renderer = unsafe { Renderer::new(window.clone(), false) }.unwrap();
         HIDE_PORTABILITY.set(false);
         let size = window.inner_size();
@@ -1293,6 +1324,45 @@ mod private_vulkan_contract {
                 }).collect::<Vec<_>>();
             assert!(frames[0] == frames[1], "clipping should produce the same ball-free court");
             assert!(frames[0] != frames[2], "a visible ball should change the frame");
+            active.exit();
+        });
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn late_redraw_does_not_extend_completed_benchmark() {
+        use winit::{application::ApplicationHandler, event::WindowEvent};
+        run_owned(false, |f, active, id| {
+            f.benchmarking = true;
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(!f.benchmark_done);
+            std::thread::sleep(std::time::Duration::from_millis(5100));
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(!f.benchmark_done);
+            std::thread::sleep(std::time::Duration::from_millis(10100));
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(f.benchmark_done && active.exiting());
+            let before = f.benchmark.as_ref().unwrap().report();
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(f.benchmark_done && active.exiting());
+            assert!(before == f.benchmark.as_ref().unwrap().report());
+        });
+    }
+
+    #[test]
+    #[ignore = "run only on the isolated X11 display with software Vulkan"]
+    fn zero_window_extent_skips_draw_until_real_size_returns() {
+        use winit::{application::ApplicationHandler, event::WindowEvent};
+        run_owned(false, |f, active, id| {
+            f.benchmarking = true;
+            for (width, height) in [(0, 500), (900, 0)] {
+                crate::ash_key_contracts::simulate_empty_extent(width, height);
+                f.window_event(active, id, WindowEvent::RedrawRequested);
+                assert!(f.benchmark.is_none(), "zero-area redraw must not draw and start sampling");
+                assert!(!f.failed && !active.exiting());
+            }
+            f.window_event(active, id, WindowEvent::RedrawRequested);
+            assert!(f.benchmark.is_some());
             active.exit();
         });
     }
