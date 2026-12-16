@@ -79,3 +79,23 @@ jobs:
           trap 'rm -rf -- "$target"' EXIT
           CARGO_TARGET_DIR="$target" cargo +stable check --manifest-path experiments/web-ui-common/Cargo.toml --locked --target wasm32-unknown-unknown
           printf 'Pong web controller wasm32 typecheck passed.\n'
+      - name: Report Leptos WebAssembly browser checks
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          tool=$(mktemp -d "$RUNNER_TEMP/pong-leptos.XXXXXXXX")
+          trap 'rm -rf -- "$tool"' EXIT
+          asset=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$asset.tar.gz" \
+            --output "$tool/$asset.tar.gz"
+          printf '%s  %s\n' 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f "$tool/$asset.tar.gz" | sha256sum --check
+          tar -xzf "$tool/$asset.tar.gz" -C "$tool" -- "$asset/wasm-bindgen"
+          npm ci --prefix tests/coverage-ts-canvas --ignore-scripts --no-audit --no-fund
+          node tests/coverage-ts-canvas/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$tool/target" WASM_BINDGEN="$tool/$asset/wasm-bindgen" bash scripts/build-web-framework.sh leptos
+          RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$tool/target" WASM_BINDGEN="$tool/$asset/wasm-bindgen" bash tests/coverage-leptos/build-cleanup.sh "$tool/cleanup"
+          node tests/coverage-leptos/browser.cjs experiments/leptos/dist "$tool/cleanup"
