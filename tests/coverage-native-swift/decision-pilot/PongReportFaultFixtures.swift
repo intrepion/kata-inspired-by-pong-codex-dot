@@ -26,6 +26,20 @@ enum PongReportFaultFixtures {
         return file
     }
 
+    static func image<T>(_ actual: T?) -> T? {
+        guard kind == "image-unavailable" else { return actual }
+        precondition(actual != nil, "The renderer must return an image before the injected failure")
+        print("PONG_FAULT_FIXTURE_READY image-unavailable")
+        return nil
+    }
+
+    static func png(_ actual: Data?) -> Data? {
+        guard kind == "png-unavailable" else { return actual }
+        precondition(actual != nil, "The encoder must return PNG bytes before the injected failure")
+        print("PONG_FAULT_FIXTURE_READY png-unavailable")
+        return nil
+    }
+
     static func prepareCapture(_ output: URL?) {
         guard kind == "capture-output-moved" else { return }
         guard let output, output.lastPathComponent.hasPrefix("replay-") else {

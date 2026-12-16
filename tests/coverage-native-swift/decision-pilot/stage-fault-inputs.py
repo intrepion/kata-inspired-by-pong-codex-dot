@@ -12,6 +12,8 @@ s = src.read_text()
 for old,new in [
     ('forResource: "smoke-v1"', 'forResource: PongReportFaultFixtures.resourceName("smoke-v1")'),
     ('let output = root.appendingPathComponent', 'let output = PongReportFaultFixtures.outputRoot(root).appendingPathComponent'),
+    ('pongReportOptional("demo.png", pongReportOptional("demo.image", renderer.uiImage)?.pngData())',
+     'pongReportOptional("demo.png", PongReportFaultFixtures.png(pongReportOptional("demo.image", PongReportFaultFixtures.image(renderer.uiImage))?.pngData()))'),
     ('if pongReportBoolean("demo.captureDue", state.captureDue) { try capture(state) }',
      'if pongReportBoolean("demo.captureDue", state.captureDue) { PongReportFaultFixtures.prepareCapture(directory); try capture(state) }'),
 ]:

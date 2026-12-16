@@ -34,3 +34,7 @@ jobs:
         if: always() && !cancelled()
         continue-on-error: true
         run: bash tests/coverage-native-swift/decision-pilot/report-app-decisions-hosted.sh
+      - name: Exercise ordinary controls in the uninstrumented Release simulator app
+        if: always() && !cancelled()
+        continue-on-error: true
+        run: bash tests/coverage-native-swift/decision-pilot/report-release-smoke.sh

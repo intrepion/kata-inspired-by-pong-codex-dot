@@ -14,6 +14,14 @@ final class PongProbeFailureUITests: XCTestCase {
         assertScriptedFailure("capture-output-moved")
     }
 
+    func testRendererReturningNoImageHasVisibleRenderFailure() {
+        assertScriptedFailure("image-unavailable", exact: "Replay failed: renderFailed")
+    }
+
+    func testPNGEncoderReturningNoDataHasVisibleRenderFailure() {
+        assertScriptedFailure("png-unavailable", exact: "Replay failed: renderFailed")
+    }
+
     func testScriptedDragAndBackgroundDoNotTakeOverReplay() {
         let app = XCUIApplication()
         app.launchArguments = ["--scripted-test"]
@@ -33,14 +41,15 @@ final class PongProbeFailureUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Start"].isEnabled)
     }
 
-    private func assertScriptedFailure(_ fixture: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func assertScriptedFailure(_ fixture: String, exact: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
         let app = XCUIApplication()
         app.launchArguments = ["--scripted-test"]
         app.launchEnvironment["PONG_TEST_FAILURE_FIXTURE"] = fixture
         app.launch()
         let status = app.staticTexts["replay-status"]
         XCTAssertTrue(status.waitForExistence(timeout: 15), file: file, line: line)
-        let failed = NSPredicate(format: "label BEGINSWITH %@", "Replay failed:")
+        let failed = exact.map { NSPredicate(format: "label == %@", $0) }
+            ?? NSPredicate(format: "label BEGINSWITH %@", "Replay failed:")
         expectation(for: failed, evaluatedWith: status)
         waitForExpectations(timeout: 25)
         XCTAssertFalse(app.buttons["Start"].isEnabled, file: file, line: line)
