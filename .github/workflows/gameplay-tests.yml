@@ -260,3 +260,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: python3 -u -B tests/coverage-native-kotlin/report.py
+      - name: Report Bracket-lib unit-only Linux coverage
+        if: github.event_name == 'pull_request' && steps.report_scope.outputs.bracket_lib != 'false'
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libfreetype-dev libfontconfig-dev
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          CARGO_BUILD_JOBS=3 python3 -u -B tests/coverage-bracket-lib/report.py --unit-only

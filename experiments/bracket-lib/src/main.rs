@@ -729,3 +729,43 @@ mod tests {
         assert!((luminance(DIVIDER_RGB) + 0.05) / (luminance(COURT_RGB) + 0.05) >= 3.0);
     }
 }
+
+#[cfg(test)]
+mod checked_event_contracts {
+    use super::*;
+
+    #[test]
+    fn unfocused_action_cannot_resume_or_arm_input() {
+        let mut pong = Pong::new();
+        pong.game.start();
+        pong.event(BEvent::Focused { focused: false });
+        for key in [VirtualKeyCode::Space, VirtualKeyCode::R, VirtualKeyCode::W] {
+            assert!(!pong.event(BEvent::KeyboardInput { key, scan_code: 0, pressed: true }));
+        }
+        assert_eq!(pong.game.state, State::Paused);
+        assert!(pong.keys.is_empty());
+        assert_eq!(pong.pending, [false; 2]);
+        assert_eq!(pong.accumulator, 0.);
+    }
+
+    #[test]
+    fn invalid_callback_interval_does_not_consume_a_pending_tap() {
+        let mut pong = Pong::new();
+        pong.game.start();
+        for pressed in [true, false] {
+            pong.event(BEvent::KeyboardInput {
+                key: VirtualKeyCode::W, scan_code: 0, pressed,
+            });
+        }
+        let start = pong.game.player;
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            pong.advance(invalid);
+            assert_eq!(pong.game.player, start);
+            assert_eq!(pong.accumulator, 0.);
+            assert_eq!(pong.pending, [true, false]);
+        }
+        pong.advance(1. / 120.);
+        assert!(pong.game.player < start);
+        assert_eq!(pong.pending, [false; 2]);
+    }
+}
