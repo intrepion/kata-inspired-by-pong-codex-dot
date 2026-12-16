@@ -29,3 +29,10 @@ jobs:
           npm ci --prefix tests/coverage-ts-canvas --ignore-scripts --no-audit --no-fund
           node tests/coverage-ts-canvas/node_modules/playwright/cli.js install --with-deps --only-shell chromium
           npm run --prefix tests/coverage-ts-canvas report
+      - name: Report shared Pong simulation coverage
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          rustup toolchain install nightly-2026-11-26 --profile minimal --component llvm-tools-preview
+          python3 tests/coverage-pong-core/report.py
