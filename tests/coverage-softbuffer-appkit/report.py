@@ -37,9 +37,16 @@ def measure(work):
     subprocess.run([unit], env=env, cwd=work, check=True, timeout=30)
     subprocess.run([sys.executable, Path(__file__).with_name("verify_appkit_replay.py"), live],
                    env=env, cwd=work, check=True, timeout=45)
+    timing = subprocess.run([live, "--benchmark"], env=env, cwd=work, check=True,
+                            stdout=subprocess.PIPE, text=True, timeout=30)
+    sample, = [json.loads(line.removeprefix("PONG_BENCHMARK "))
+               for line in timing.stdout.splitlines() if line.startswith("PONG_BENCHMARK ")]
+    if not (sample["metric"] == "frame_callback_interval_ms" and sample["samples"] > 0):
+        raise SystemExit("AppKit timer did not report completed callback sampling")
+    print("AppKit callback timer contract passed (no performance figures reported).")
     profiles = sorted(work.glob("appkit-*.profraw"))
-    if len(profiles) < 2:
-        raise SystemExit("Missing AppKit unit or replay profile")
+    if len(profiles) < 3:
+        raise SystemExit("Missing AppKit unit, replay or timer profile")
     host = next(line.split(": ", 1)[1] for line in output("rustc", TOOLCHAIN, "-vV").splitlines()
                 if line.startswith("host: "))
     llvm = Path(output("rustc", TOOLCHAIN, "--print", "sysroot").strip()) / "lib" / "rustlib" / host / "bin"
@@ -73,6 +80,9 @@ def measure(work):
             raise SystemExit(f"No authored AppKit {label} mapped")
         print(f"Pong Rust AppKit authored {label}: {sum(counters.values())}/{len(counters)} "
               f"({sum(counters.values()) / len(counters):.2%})")
+        missing = [location for location, hit in sorted(counters.items()) if not hit]
+        if missing:
+            print(f"Uncovered AppKit authored {label}: {missing}")
 
 
 if __name__ == "__main__":
