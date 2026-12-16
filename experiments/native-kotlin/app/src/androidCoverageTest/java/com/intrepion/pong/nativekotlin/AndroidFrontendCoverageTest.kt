@@ -51,7 +51,7 @@ class AndroidFrontendCoverageTest {
                 assertEquals(GameState.PAUSED, view.game.state)
                 assertTrue(pause.performClick())
                 assertEquals(GameState.PLAYING, view.game.state)
-                column.dispatchApplyWindowInsets(WindowInsets(android.graphics.Rect(0, 12, 0, 34)))
+                column.dispatchApplyWindowInsets(WindowInsets.Builder().setSystemWindowInsets(android.graphics.Insets.of(0, 12, 0, 34)).build())
                 assertEquals(28, column.paddingTop)
                 assertEquals(50, column.paddingBottom)
                 view.touch.down(3, 220f)
