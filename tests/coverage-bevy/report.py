@@ -44,7 +44,7 @@ def authored_test_lines():
             raise SystemExit(f"Unexpected inline test scope: {path.name}")
         fixtures = list(re.finditer(
             r'^([ \t]*)#\[cfg\((?:all\(target_os = "windows", )?pong_bevy_coverage_fixture[^\n]*\n'
-            r'(?:[ \t]*let [^\n]*;\n|[\s\S]*?^\1\}\s*?$)', source, re.M,
+            r'(?:[ \t]*(?:let |windows_startup_fixture\()[^\n]*;\n|[\s\S]*?^\1\}\s*?$)', source, re.M,
         ))
         if len(fixtures) != source.count("#[cfg(pong_bevy_coverage_fixture)]") + source.count(
             '#[cfg(all(target_os = "windows", pong_bevy_coverage_fixture))]'

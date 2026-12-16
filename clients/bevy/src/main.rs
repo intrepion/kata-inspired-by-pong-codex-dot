@@ -89,6 +89,8 @@ fn main() {
     };
     // Prefer Direct3D 12 on Windows while honoring an explicit backend override.
     let plugins = DefaultPlugins;
+    #[cfg(all(target_os = "windows", pong_bevy_coverage_fixture))]
+    let startup_only = std::env::var_os("PONG_BEVY_WINDOWS_STARTUP_COVERAGE").is_some();
     #[cfg(target_os = "windows")]
     let plugins = {
         use bevy::render::{
@@ -105,14 +107,13 @@ fn main() {
             ..default()
         };
         #[cfg(pong_bevy_coverage_fixture)]
-        let startup_only = windows_startup_fixture(&renderer);
-        let plugins = plugins.set(renderer);
-        #[cfg(pong_bevy_coverage_fixture)]
-        if startup_only {
-            return;
-        }
-        plugins
+        windows_startup_fixture(&renderer);
+        plugins.set(renderer)
     };
+    #[cfg(all(target_os = "windows", pong_bevy_coverage_fixture))]
+    if startup_only {
+        return;
+    }
     App::new()
         .insert_resource(Benchmark {
             enabled: benchmarking,
@@ -997,10 +998,10 @@ mod quick_tap_audit {
 }
 
 #[cfg(all(target_os = "windows", pong_bevy_coverage_fixture))]
-fn windows_startup_fixture(renderer: &bevy::render::RenderPlugin) -> bool {
+fn windows_startup_fixture(renderer: &bevy::render::RenderPlugin) {
     use bevy::render::settings::{Backends, RenderCreation};
     let Some(case) = std::env::var_os("PONG_BEVY_WINDOWS_STARTUP_COVERAGE") else {
-        return false;
+        return;
     };
     let RenderCreation::Automatic(settings) = &renderer.render_creation else {
         panic!("expected Bevy to own renderer initialization");
@@ -1013,5 +1014,4 @@ fn windows_startup_fixture(renderer: &bevy::render::RenderPlugin) -> bool {
     assert_eq!(settings.backends, Some(backend));
     assert_eq!(renderer.synchronous_pipeline_compilation, capture);
     println!("Bevy Windows renderer configuration verified: {case:?}, no OS window or GPU initialized.");
-    true
 }
