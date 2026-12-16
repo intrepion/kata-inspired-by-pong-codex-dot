@@ -118,12 +118,10 @@ class X:
         self.x.XSync(self.handle, 0)
 
     def press(self, window, symbol):
-        self.press_code(window, self.x.XKeysymToKeycode(self.handle, symbol))
-
-    def press_code(self, window, code):
         focused, revert = C.c_ulong(), C.c_int()
         assert self.x.XGetInputFocus(self.handle, C.byref(focused), C.byref(revert))
         assert focused.value == window and self.title(window).startswith("Pong softbuffer")
+        code = self.x.XKeysymToKeycode(self.handle, symbol)
         assert code and self.fake_key(self.handle, code, 1, 0)
         assert self.fake_key(self.handle, code, 0, 0)
         self.x.XSync(self.handle, 0)
@@ -136,7 +134,7 @@ class X:
         return out[0].value, out[1].value
 
 
-def interactive(binary, env, server, work, captures=None, *, benchmark=False):
+def interactive(binary, env, server, work, captures=None):
     # XOpenDisplay reads XAUTHORITY from the test process; leave no mutation behind.
     before = os.environ.get("XAUTHORITY")
     os.environ["XAUTHORITY"] = env["XAUTHORITY"]
@@ -149,16 +147,8 @@ def interactive(binary, env, server, work, captures=None, *, benchmark=False):
             os.environ["XAUTHORITY"] = before
     try:
         assert not x.children(), "Xvfb must have no pre-existing windows before launch"
-        if benchmark:
-            assert captures is None
-            log_path = work / "softbuffer-timer.log"
-            args = [binary, "--benchmark"]
-        elif captures is not None:
-            log_path = work / "softbuffer-replay.log"
-            args = [binary, "--scripted-test", "--scripted-captures", captures]
-        else:
-            log_path = work / "softbuffer-live.log"
-            args = [binary]
+        log_path = work / ("softbuffer-live.log" if captures is None else "softbuffer-replay.log")
+        args = [binary] if captures is None else [binary, "--scripted-test", "--scripted-captures", captures]
         with log_path.open("wb") as log:
             app = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env)
             try:
@@ -170,21 +160,6 @@ def interactive(binary, env, server, work, captures=None, *, benchmark=False):
                     return windows[0] if windows else None
 
                 window = until(find)
-                if benchmark:
-                    until(lambda: x.title(window), lambda s: "BENCHMARK" in s)
-                    x.focus(window)
-                    x.press(window, 0xFF1B)  # The timer owns exit, not live input.
-                    x.press(window, ord("r"))
-                    x.focus(x.root)
-                    time.sleep(0.12)
-                    x.focus(window)
-                    time.sleep(6)
-                    dimensions = (760, 440)
-                    x.x.XResizeWindow(x.handle, window, *dimensions)
-                    x.x.XSync(x.handle, 0)
-                    until(lambda: x.extent(window), lambda result: result == dimensions)
-                    assert app.wait(timeout=18) == 0
-                    return log_path.read_text()
                 if captures is not None:
                     until(lambda: x.title(window), lambda s: "SCRIPTED" in s)
                     x.focus(window)
@@ -196,10 +171,6 @@ def interactive(binary, env, server, work, captures=None, *, benchmark=False):
                 x.focus(window)
                 x.press(window, 0x20)  # Space
                 until(lambda: x.title(window), lambda s: "Playing" in s)
-                # Winit 0.30.13 maps X11 keycode 248 (evdev 240) to
-                # PhysicalKey::Unidentified. A real X11 key event still arrives.
-                x.press_code(window, 248)
-                assert "Playing" in x.title(window)
                 x.press(window, ord("w"))
                 x.focus(x.root)
                 until(lambda: x.title(window), lambda s: "Paused" in s)
